@@ -11,7 +11,7 @@ const safeParseLocal = (key, fallback) => {
 
 export const TUTORIAL_HINTS = {
     library: [
-        { id: 'library-import', icon: '📥', title: 'Añade tu primer libro', body: 'Arrastra archivos EPUB o PDF a la ventana, o usa el botón + en la esquina superior derecha.' },
+        { id: 'library-import', icon: '📥', title: 'Añade tu primer libro', body: 'Arrastra tus libros (EPUB, PDF, MOBI, FB2, Word, cómics…) a la ventana, o usa el botón + en la esquina superior derecha.' },
         { id: 'library-filter', icon: '🔍', title: 'Filtra y busca', body: 'Usa la barra de búsqueda para encontrar libros por título, autor, serie, tags o sinopsis. El lateral organiza por categorías.' },
         { id: 'library-workshop', icon: '🔧', title: 'Workshop', body: 'Workshop activa módulos extra como sincronización y vocabulario, sin tocar tu biblioteca principal.' },
     ],

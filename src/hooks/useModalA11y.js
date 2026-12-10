@@ -31,6 +31,9 @@ export function useModalA11y(open, onClose) {
 
         const onKeyDown = (e) => {
             if (e.key === 'Escape') {
+                // Un campo que gestiona su propio Escape (p. ej. editar una nota del
+                // Cuaderno) cancela la edición en vez de cerrar todo el diálogo.
+                if (e.target?.closest?.('[data-local-escape]')) return;
                 e.preventDefault();
                 onClose?.();
                 return;

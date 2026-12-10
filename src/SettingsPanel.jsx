@@ -5,6 +5,9 @@ import { saveAppData } from './db';
 import { WORKSHOP_ADDONS, getLocalizedText } from './workshopModules';
 import { useModalA11y } from './hooks/useModalA11y';
 import { AI_PROVIDERS } from './ai';
+import LanSyncSection from './LanSyncSection';
+import LibraryFolderSection from './LibraryFolderSection';
+import { useAppUpdate } from './hooks/useAppUpdate';
 
 const ACCENT_PRESETS = [
     { name: 'Cielo', value: '#0ea5e9', topbar: '#0284c7' },
@@ -55,6 +58,7 @@ const SettingsPanel = ({
     uiScale, setUiScale,
     tutorialEnabled, setTutorialEnabled,
     onRestartTutorial,
+    linkedLibrary,
     onExportDiagnostics,
     onClearDiagnostics,
     onExportZipBackup,
@@ -76,7 +80,7 @@ const SettingsPanel = ({
     const [assocStatus, setAssocStatus] = useState('');
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [appVersion, setAppVersion] = useState('');
-    const [updateState, setUpdateState] = useState({ status: 'idle', info: null });
+    const update = useAppUpdate();
     const [webdavDraft, setWebdavDraft] = useState({ url: '', username: '', password: '' });
     const [webdavTesting, setWebdavTesting] = useState(false);
     const [webdavStatus, setWebdavStatus] = useState('');
@@ -85,9 +89,6 @@ const SettingsPanel = ({
 
     useEffect(() => {
         window.electronAPI?.getAppVersion?.().then(v => setAppVersion(v)).catch(() => {});
-        const handler = (payload) => setUpdateState(payload || { status: 'idle' });
-        const subscription = window.electronAPI?.onUpdateStatus?.(handler);
-        return () => window.electronAPI?.offUpdateStatus?.(subscription);
     }, []);
 
     const showAssocStatus = (value, ms = 0) => {
@@ -293,6 +294,8 @@ const SettingsPanel = ({
 
                     {activeSection === 'datos' && (
                         <div className="space-y-6">
+                            <LibraryFolderSection linkedLibrary={linkedLibrary} />
+                            <LanSyncSection />
                             {typeof window !== 'undefined' && window.electronAPI && (
                                 <section>
                                     <label className="mb-1 block pl-1 text-xs font-black uppercase tracking-widest opacity-50">Sync de progreso local</label>
@@ -702,15 +705,24 @@ const SettingsPanel = ({
                                 </div>
                                 <div className="mt-3 border-t border-white/5 pt-3">
                                     {(() => {
-                                        const status = updateState.status;
-                                        if (status === 'available' || status === 'downloading') {
-                                            const pct = updateState.info?.percent != null ? Math.round(updateState.info.percent) : null;
-                                            return <div className="py-1.5 text-xs font-bold opacity-70">{status === 'downloading' && pct != null ? `Descargando actualización... ${pct}%` : 'Descargando actualización...'}</div>;
+                                        const { status, info } = update;
+                                        const version = info?.version ? ` ${info.version}` : '';
+                                        if (status === 'downloading') {
+                                            const pct = info?.percent != null ? Math.round(info.percent) : null;
+                                            return <div className="py-1.5 text-xs font-bold opacity-70">{`Descargando la versión${version}…${pct != null ? ` ${pct} %` : ''}`}</div>;
                                         }
                                         if (status === 'downloaded') {
-                                            return <button onClick={() => window.electronAPI?.quitAndInstallUpdate?.()} className="w-full rounded-xl bg-green-500/20 py-2 text-sm font-bold text-green-600 transition hover:bg-green-500/30 dark:text-green-300">Actualización lista - Reiniciar e instalar</button>;
+                                            return <button onClick={update.install} className="w-full rounded-xl bg-green-500/20 py-2 text-sm font-bold text-green-600 transition hover:bg-green-500/30 dark:text-green-300">{`Versión${version} lista · Reiniciar y actualizar`}</button>;
                                         }
-                                        return <button onClick={() => { setUpdateState({ status: 'checking' }); window.electronAPI?.checkForUpdates?.(); }} disabled={status === 'checking'} className="w-full rounded-xl bg-black/5 py-2 text-sm font-bold transition hover:bg-black/10 disabled:opacity-50 dark:bg-white/5 dark:hover:bg-white/10">{status === 'checking' ? 'Buscando...' : status === 'not-available' ? 'Estás al día' : status === 'error' ? 'Error al buscar - reintentar' : 'Buscar actualizaciones'}</button>;
+                                        if (status === 'available' && update.portable) {
+                                            return <button onClick={update.openPage} className="w-full rounded-xl bg-[var(--highlight)] py-2 text-sm font-bold text-white transition hover:brightness-110">{`Descargar la versión${version}`}</button>;
+                                        }
+                                        return (
+                                            <>
+                                                <button onClick={update.check} disabled={status === 'checking' || !update.supported} className="w-full rounded-xl bg-black/5 py-2 text-sm font-bold transition hover:bg-black/10 disabled:opacity-50 dark:bg-white/5 dark:hover:bg-white/10">{status === 'checking' ? 'Buscando…' : status === 'not-available' ? 'Estás al día · Volver a buscar' : status === 'error' ? 'No se pudo buscar · Reintentar' : 'Buscar actualizaciones'}</button>
+                                                {status === 'error' && info?.message && <p className="mt-1.5 truncate text-[11px] opacity-50" title={info.message}>{info.message}</p>}
+                                            </>
+                                        );
                                     })()}
                                 </div>
                             </section>

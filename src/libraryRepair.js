@@ -22,7 +22,7 @@ export function findBooksWithCorruptedMetadata(books = []) {
             const readingMinutes = book.readingMinutes;
             return !book.id
                 || !title
-                || !['epub', 'pdf'].includes(book.type)
+                || !['epub', 'pdf', 'comic'].includes(book.type)
                 || !Number.isFinite(progress) || progress < 0 || progress > 100
                 || (readingMinutes != null && (!Number.isFinite(Number(readingMinutes)) || Number(readingMinutes) < 0));
         })

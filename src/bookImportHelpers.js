@@ -3,7 +3,7 @@
 // sin depender de URL.createObjectURL ni del DOM.
 export function buildNewBookRecord(file, { unknownAuthorLabel = 'Autor desconocido', id, color, now = Date.now() } = {}) {
     const baseName = file.name.replace(/\.[^/.]+$/, '');
-    const type = /\.pdf$/i.test(file.name) ? 'pdf' : 'epub';
+    const type = /\.pdf$/i.test(file.name) ? 'pdf' : /\.cbz$/i.test(file.name) ? 'comic' : 'epub';
     const nativeMeta = type === 'epub' ? file.nativeMeta : null;
     const nativeTitle = (nativeMeta?.title || '').trim();
     const nativeAuthor = (nativeMeta?.creator || '').trim();

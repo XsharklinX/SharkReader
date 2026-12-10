@@ -62,6 +62,7 @@ export function buildAnnotationEntries(books, { bookId, getColorLabel } = {}) {
                 colorLabel: kind === 'highlight' ? resolveColorLabel(color) : '',
                 kind,
                 text: normalizeAnnotationText(bookmark),
+                comment: String(bookmark.comment || '').trim(),
                 rawNote: bookmark.note || '',
                 page: structuredHighlight?.pageNum || null,
             };
@@ -99,7 +100,7 @@ export function buildAnnotationExportContent(booksWithMarks, format, scope = 'li
         booksWithMarks.forEach(book => {
             content += `## ${book.bookName}${book.bookAuthor ? ` — ${book.bookAuthor}` : ''}\n\n`;
             book.items.forEach(item => {
-                if (item.kind === 'highlight') content += `> ${item.text}\n>\n> ${item.colorLabel ? `_${item.colorLabel}_ · ` : ''}${item.date}\n\n`;
+                if (item.kind === 'highlight') content += `> ${item.text}\n>\n> ${item.colorLabel ? `_${item.colorLabel}_ · ` : ''}${item.date}\n${item.comment ? `\n✎ ${item.comment}\n` : ''}\n`;
                 else if (item.kind === 'note') content += `- Nota: **${item.text || 'Sin texto'}** _(${item.date})_\n`;
                 else content += `- Marcador: **${item.text || 'Sin texto'}** _(${item.date})_\n`;
             });
@@ -109,11 +110,12 @@ export function buildAnnotationExportContent(booksWithMarks, format, scope = 'li
     }
 
     if (format === 'html') {
+        const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
         const sections = booksWithMarks.map(book => `
                 <section>
-                    <h2>${book.bookName}${book.bookAuthor ? ` — ${book.bookAuthor}` : ''}</h2>
+                    <h2>${esc(book.bookName)}${book.bookAuthor ? ` — ${esc(book.bookAuthor)}` : ''}</h2>
                     <ul>
-                        ${book.items.map(item => `<li><strong>${item.kind === 'highlight' ? 'Subrayado' : item.kind === 'note' ? 'Nota' : 'Marcador'}</strong>: ${item.text || 'Sin texto'}${item.colorLabel ? ` <em>(${item.colorLabel})</em>` : ''} <small>${item.date}</small></li>`).join('')}
+                        ${book.items.map(item => `<li><strong>${item.kind === 'highlight' ? 'Subrayado' : item.kind === 'note' ? 'Nota' : 'Marcador'}</strong>: ${esc(item.text || 'Sin texto')}${item.colorLabel ? ` <em>(${esc(item.colorLabel)})</em>` : ''} <small>${esc(item.date)}</small>${item.comment ? `<br><span>✎ ${esc(item.comment)}</span>` : ''}</li>`).join('')}
                     </ul>
                 </section>
             `).join('\n');
@@ -137,8 +139,36 @@ export function buildAnnotationExportContent(booksWithMarks, format, scope = 'li
         book.items.forEach(item => {
             const kindLabel = item.kind === 'highlight' ? 'Subrayado' : item.kind === 'note' ? 'Nota' : 'Marcador';
             const colorLabel = item.colorLabel ? ` [${item.colorLabel}]` : '';
-            content += `[${item.date}] ${kindLabel}${colorLabel} - ${item.text || 'Sin texto'}\n(CFI: ${item.cfi})\n\n`;
+            content += `[${item.date}] ${kindLabel}${colorLabel} - ${item.text || 'Sin texto'}\n${item.comment ? `  Nota: ${item.comment}\n` : ''}(CFI: ${item.cfi})\n\n`;
         });
     });
     return { content, mime: 'text/plain', ext: 'txt' };
+}
+
+// S1 — Nota de Obsidian para un libro: frontmatter, capítulos y callouts por color.
+// chapterOf(item) devuelve el nombre del capítulo (o '' si no se sabe).
+export function buildObsidianNote({ bookName, bookAuthor, items = [] }, { chapterOf = () => '' } = {}) {
+    const yaml = (v) => `"${String(v || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    const quote = (text) => String(text || '').split(/\r?\n/).map(line => `> ${line}`).join('\n');
+    let out = `---\ntitle: ${yaml(bookName)}\n`;
+    if (bookAuthor) out += `author: ${yaml(bookAuthor)}\n`;
+    out += `source: SharkReader\ntags: [libro, subrayados]\n---\n\n# ${bookName}\n`;
+    let lastChapter = null;
+    items.forEach(item => {
+        const chapter = chapterOf(item) || '';
+        if (chapter !== lastChapter) {
+            out += `\n## ${chapter || 'Sin capítulo'}\n\n`;
+            lastChapter = chapter;
+        }
+        if (item.kind === 'highlight') {
+            out += `> [!quote] ${item.colorLabel || 'Subrayado'}\n${quote(item.text)}\n`;
+            if (item.comment) out += `>\n> ✎ ${item.comment.replace(/\r?\n/g, ' ')}\n`;
+            out += '\n';
+        } else if (item.kind === 'note') {
+            out += `> [!note] Nota\n${quote(item.text || 'Sin texto')}\n\n`;
+        } else {
+            out += `- 🔖 ${item.text || 'Marcador'}\n\n`;
+        }
+    });
+    return out;
 }

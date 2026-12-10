@@ -6,6 +6,7 @@ import {
     groupAnnotationsByBook,
     buildAnnotationExportFileName,
     buildAnnotationExportContent,
+    buildObsidianNote,
 } from './annotationExport';
 
 describe('normalizeAnnotationKind', () => {
@@ -164,5 +165,20 @@ describe('buildAnnotationExportContent', () => {
         expect(mime).toBe('text/plain');
         expect(content).toContain('(CFI: cfi1)');
         expect(content).toContain('DUNE - Frank Herbert');
+    });
+});
+
+describe('buildObsidianNote', () => {
+    it('agrupa por capítulo con callouts y la nota propia', () => {
+        const md = buildObsidianNote({
+            bookName: 'Don "Quijote"', bookAuthor: 'Cervantes',
+            items: [
+                { kind: 'highlight', text: 'no son gigantes', colorLabel: 'Cita', comment: 'para el club' },
+                { kind: 'note', text: 'Releer' },
+            ],
+        }, { chapterOf: (item) => item.kind === 'highlight' ? 'Capítulo VIII' : 'Capítulo IX' });
+        expect(md).toContain('title: "Don \\"Quijote\\""');
+        expect(md).toContain('## Capítulo VIII\n\n> [!quote] Cita\n> no son gigantes\n>\n> ✎ para el club');
+        expect(md).toContain('## Capítulo IX\n\n> [!note] Nota\n> Releer');
     });
 });

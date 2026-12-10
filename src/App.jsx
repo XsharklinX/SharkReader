@@ -44,6 +44,7 @@ import BookfinSprite from './SharkySprite';
 import OnboardingTutorial from './OnboardingTutorial';
 import { EpubReaderBoundary, ErrorBoundary, PanelErrorBoundary } from './ErrorBoundaries';
 import { useBookImport } from './hooks/useBookImport';
+import { useLanSync } from './hooks/useLanSync';
 import { useBookActions } from './hooks/useBookActions';
 import { useOnboarding } from './hooks/useOnboarding';
 import { useReadingSession } from './hooks/useReadingSession';
@@ -67,11 +68,19 @@ import CommandPalette from './CommandPalette';
 import BookComparisonModal from './BookComparisonModal';
 import LibraryIntelligenceModal from './LibraryIntelligenceModal';
 import BookRouletteModal from './BookRouletteModal';
-import AnnotationsModal from './AnnotationsModal';
+import NotebookView from './NotebookView';
+import { IMPORT_ACCEPT } from './formats/importConvert';
+import MiniPlayer from './MiniPlayer';
+import UpdateBanner from './UpdateBanner';
+import { useTtsBridge } from './ttsBridge';
 import { TIPS } from './tips';
+import { localDateKey } from './localDate';
+import { useLinkedLibrary } from './hooks/useLinkedLibrary';
+import { isLinkedBook, ignoreLinkedPaths } from './linkedLibrary';
 
 const EpubReader = lazy(() => import('./EpubReader'));
 const PdfReader = lazy(() => import('./PdfReader'));
+const ComicReader = lazy(() => import('./ComicReader'));
 const AnalyticsView = lazy(() => import('./AnalyticsView'));
 
 const panelLoader = (label = 'Cargando panel...') => (
@@ -749,6 +758,10 @@ const splitBookTags = (value) => String(value || '')
             setJournalEntries(prev => [entry, ...prev].slice(0, 100));
         };
 
+        // E2 — si la voz está leyendo este libro y vuelves a la biblioteca, el
+        // lector sigue montado (oculto) y abajo aparece el mini reproductor.
+        const ttsState = useTtsBridge();
+
         const {
             tabs, setTabs,
             activeTabId, setActiveTabId,
@@ -780,6 +793,40 @@ const splitBookTags = (value) => String(value || '')
             isStateHydrated,
             isResettingRef,
             openBookNotifyTimerRef,
+            // Mientras el lector está a la vista (o leyendo en voz alta) el libro que
+            // recibe no cambia con cada página; en la biblioteca sí, para que al
+            // volver arranque en la posición guardada.
+            readerFrozen: view === 'reader' || ttsState.status !== 'idle',
+        });
+        const readerInBackground = view !== 'reader' && ttsState.status !== 'idle'
+            && !!currentBookData && ttsState.bookId === currentBookData.id && currentBookData.type === 'epub';
+
+        // B5: libros de la carpeta del disco. Su archivo se lee al abrirlos y se
+        // suelta al cerrar su pestaña.
+        const openLinkedBookIds = useMemo(() => tabs.map(tb => tb.bookId), [tabs]);
+        const linkedReaderBooks = useMemo(
+            () => [currentBookData, panelMode ? rightBookData : null].filter(Boolean),
+            [currentBookData, panelMode, rightBookData],
+        );
+        const tabsForLinkedRef = useRef(tabs);
+        tabsForLinkedRef.current = tabs;
+        const closeTabForLinkedRef = useRef(closeTab);
+        closeTabForLinkedRef.current = closeTab;
+        const handleLinkedFileFailed = useCallback((bookId) => {
+            const tab = tabsForLinkedRef.current.find(tb => tb.bookId === bookId);
+            if (tab) closeTabForLinkedRef.current(tab.id);
+        }, []);
+        const linkedLibrary = useLinkedLibrary({
+            books,
+            booksRef,
+            setBooks,
+            isDbLoaded,
+            isStateHydrated,
+            showNoticeToast,
+            t,
+            openBookIds: openLinkedBookIds,
+            readerBooks: linkedReaderBooks,
+            onReaderFileFailed: handleLinkedFileFailed,
         });
 
         useAppHydration({
@@ -828,6 +875,10 @@ const splitBookTags = (value) => String(value || '')
                 setAddonHistory,
             },
         });
+
+        // El móvil en la red de casa: contesta lo que pide SharkReader de
+        // Android. Ver `hooks/useLanSync.js` y `lanSync.js`.
+        useLanSync({ books, setBooks, deletedBookTombstones, stats, achievements });
 
         const { resetPersistenceRuntime } = useAppPersistence({
             books,
@@ -979,7 +1030,7 @@ const splitBookTags = (value) => String(value || '')
                 setView('library');
                 return;
             }
-            if (!currentBookData.file) {
+            if (!currentBookData.file && !isLinkedBook(currentBookData)) {
                 showNoticeToast('Ese libro no tiene un archivo disponible. Se mantuvo en biblioteca.', 'warning');
                 setView('library');
             }
@@ -1000,6 +1051,7 @@ const splitBookTags = (value) => String(value || '')
             deleteBook,
             updateBookLocation,
             toggleBookmarkInApp,
+            updateAnnotation,
             saveWordToVocab,
             getAnnotationEntries,
             exportAnnotations,
@@ -1275,6 +1327,7 @@ const splitBookTags = (value) => String(value || '')
             if (!selectedBookIds.size) return;
             if (!window.confirm(`¿Eliminar ${selectedBookIds.size} libro(s) seleccionado(s)? Esta acción no se puede deshacer.`)) return;
             const idsToDelete = new Set(selectedBookIds);
+            ignoreLinkedPaths(booksRef.current.filter(b => idsToDelete.has(b.id) && isLinkedBook(b)).map(b => b.sourcePath));
             const deletedAt = Date.now();
             setDeletedBookTombstones(prev => {
                 const next = { ...prev };
@@ -1294,6 +1347,7 @@ const splitBookTags = (value) => String(value || '')
             if (!ids?.length) return;
             if (!window.confirm(`¿Eliminar ${ids.length} libro(s)? Esta acción no se puede deshacer.`)) return;
             const idsToDelete = new Set(ids);
+            ignoreLinkedPaths(booksRef.current.filter(b => idsToDelete.has(b.id) && isLinkedBook(b)).map(b => b.sourcePath));
             const deletedAt = Date.now();
             setDeletedBookTombstones(prev => {
                 const next = { ...prev };
@@ -1647,7 +1701,7 @@ const splitBookTags = (value) => String(value || '')
                 achievements,
                 settingsUpdatedAt,
             });
-            const fileName = `SharkReader_Backup_${new Date().toISOString().split('T')[0]}.json`;
+            const fileName = `SharkReader_Backup_${localDateKey()}.json`;
             const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
             const a = document.createElement('a'); a.href = url; a.download = fileName; a.click(); URL.revokeObjectURL(url);
             recordBackupEvent({ type: 'export-json', fileName, bookCount: (data.books || []).length });
@@ -1666,7 +1720,7 @@ const splitBookTags = (value) => String(value || '')
         // solo-lectura correcto en el panel de Anotaciones (.MD/.HTML/.JSON),
         // pensado para leer/archivar, no para reimportar como backup.
         const downloadJsonBackup = (data, fileNamePrefix) => {
-            const fileName = `${fileNamePrefix}_${new Date().toISOString().split('T')[0]}.json`;
+            const fileName = `${fileNamePrefix}_${localDateKey()}.json`;
             const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
             const a = document.createElement('a'); a.href = url; a.download = fileName; a.click(); URL.revokeObjectURL(url);
             return fileName;
@@ -1706,7 +1760,8 @@ const splitBookTags = (value) => String(value || '')
             const payload = {
                 app: 'SharkReader',
                 exportedAt: new Date().toISOString(),
-                version: '3.6.0',
+                // eslint-disable-next-line no-undef
+                version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev',
                 userAgent: navigator.userAgent,
                 diagnostics: getDiagnosticEntries(),
                 snapshot: {
@@ -1719,7 +1774,7 @@ const splitBookTags = (value) => String(value || '')
             };
             downloadBlob(
                 new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
-                `SharkReader_Diagnostico_${new Date().toISOString().slice(0, 10)}.json`
+                `SharkReader_Diagnostico_${localDateKey()}.json`
             );
         }, [addonConfig, addons, downloadBlob, externalSources, tabs.length, view]);
 
@@ -1799,7 +1854,7 @@ const splitBookTags = (value) => String(value || '')
             ].join('\n'));
 
             const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
-            const fileName = `SharkReader_Backup${includeFiles ? '_Completo' : ''}_${new Date().toISOString().slice(0, 10)}.zip`;
+            const fileName = `SharkReader_Backup${includeFiles ? '_Completo' : ''}_${localDateKey()}.zip`;
             downloadBlob(blob, fileName);
             recordBackupEvent({ type: 'export-zip', fileName, bookCount: (backup.books || []).length, includeFiles });
         }, [addonConfig, addons, achievements, customCategories, deletedBookTombstones, downloadBlob, externalSources, manualCollections, recordBackupEvent, settingsUpdatedAt, stats, userProfile]);
@@ -2524,8 +2579,8 @@ const splitBookTags = (value) => String(value || '')
                                     </button>
                                 </Tooltip>
                             )}
-                            <Tooltip label="Anotaciones" className="mr-1">
-                                <button onClick={() => setShowAnnotationsModal(true)} aria-label="Anotaciones"
+                            <Tooltip label="Cuaderno: tus subrayados y notas" className="mr-1">
+                                <button onClick={() => setShowAnnotationsModal(true)} aria-label="Cuaderno"
                                     className="p-2 hover:bg-black/20 rounded-full transition">
                                     <Icons.Bookmark />
                                 </button>
@@ -2611,8 +2666,8 @@ const splitBookTags = (value) => String(value || '')
                 )}
 
                 {/* Inputs ocultos */}
-                <input type="file" accept=".epub,.pdf" multiple ref={fileInputRef} className="hidden" onChange={handleFilesUpload} />
-                <input type="file" multiple ref={folderInputRef} accept=".epub,.pdf" className="hidden" onChange={handleFilesUpload} webkitdirectory="" directory="" />
+                <input type="file" accept={IMPORT_ACCEPT} multiple ref={fileInputRef} className="hidden" onChange={handleFilesUpload} />
+                <input type="file" multiple ref={folderInputRef} accept={IMPORT_ACCEPT} className="hidden" onChange={handleFilesUpload} webkitdirectory="" directory="" />
                 <input type="file" accept=".json,.zip" ref={importInputRef} className="hidden" onChange={importData} />
                 <input type="file" accept="image/*" ref={avatarInputRef} className="hidden" onChange={handleAvatarUpload} />
                 <input type="file" accept="image/*" ref={coverInputRef} className="hidden" onChange={handleCoverUpload} />
@@ -2756,6 +2811,9 @@ const splitBookTags = (value) => String(value || '')
                         <button onClick={() => { markFinished(contextMenu.book.id); setContextMenu(null); }} className="w-full text-left px-5 py-3 flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/5 font-semibold transition">
                             {contextMenu.book.isFinished ? '↩️' : '✅'} {contextMenu.book.isFinished ? 'Marcar como leyendo' : 'Marcar como terminado'}
                         </button>
+                        {isLinkedBook(contextMenu.book) && linkedLibrary.hasBridge && !contextMenu.book.missing && (
+                            <button onClick={() => { linkedLibrary.showInFolder(contextMenu.book); setContextMenu(null); }} className="w-full text-left px-5 py-3 flex items-center gap-3 hover:bg-black/5 dark:hover:bg-white/5 font-semibold transition"><Icons.FolderPlus /> Mostrar en la carpeta</button>
+                        )}
                         <div className="border-t my-1" style={{ borderColor: 'var(--border-color)' }}></div>
                         <button onClick={() => { deleteBook(contextMenu.book.id); setContextMenu(null); }} className="w-full text-left px-5 py-3 flex items-center gap-3 text-red-500 hover:bg-red-500/10 font-bold transition"><Icons.Trash /> {t.deleteBook}</button>
                     </div>
@@ -2787,24 +2845,24 @@ const splitBookTags = (value) => String(value || '')
                     />
                 )}
 
+                {readerInBackground && (
+                    <MiniPlayer onOpenReader={() => setView('reader')} />
+                )}
+
+                {view !== 'reader' && <UpdateBanner />}
+
                 {showAnnotationsModal && (
-                    <AnnotationsModal
+                    <NotebookView
+                        books={books}
                         onClose={() => setShowAnnotationsModal(false)}
                         openBook={openBook}
-                        annotationSearch={annotationSearch}
-                        setAnnotationSearch={setAnnotationSearch}
-                        annotationBookFilter={annotationBookFilter}
-                        setAnnotationBookFilter={setAnnotationBookFilter}
-                        annotationBookOptions={annotationBookOptions}
-                        annotationSummary={annotationSummary}
-                        annotationGroups={annotationGroups}
+                        toggleBookmarkInApp={toggleBookmarkInApp}
+                        updateAnnotation={updateAnnotation}
                         exportAnnotations={exportAnnotations}
                         exportSingleQuote={exportSingleQuote}
                         exportQuotesAsImage={exportQuotesAsImage}
                         addons={addons}
-                        toggleBookmarkInApp={toggleBookmarkInApp}
                         appliedTheme={appliedTheme}
-                        t={t}
                     />
                 )}
 
@@ -2858,6 +2916,7 @@ const splitBookTags = (value) => String(value || '')
                         onExportLibraryOnly={exportLibraryOnly}
                         onExportSettingsOnly={exportSettingsOnly}
                         onOpenLibraryRepair={runLibraryRepairScan}
+                        linkedLibrary={linkedLibrary}
                         backupHistory={backupHistory}
                         importHistory={importHistory}
                         onDeleteAccount={deleteAccountAndData}
@@ -2898,12 +2957,18 @@ const splitBookTags = (value) => String(value || '')
                     </div>
                 )}
 
-                {/* ── READER ── */}
-                {view === 'reader' && currentBookData && stableCurrentBookData && (
-                    <div className="flex-1 flex overflow-hidden relative w-full" style={{ backgroundColor: 'var(--bg-color)' }}>
+                {/* ── READER ── (E2: sigue montado y oculto mientras suena la voz fuera del lector) */}
+                {(view === 'reader' || readerInBackground) && currentBookData && stableCurrentBookData && (
+                    <div className="flex-1 flex overflow-hidden relative w-full"
+                        aria-hidden={view !== 'reader' ? 'true' : undefined}
+                        style={view === 'reader'
+                            ? { backgroundColor: 'var(--bg-color)' }
+                            : { backgroundColor: 'var(--bg-color)', position: 'fixed', inset: 0, visibility: 'hidden', pointerEvents: 'none', zIndex: -1 }}>
                         {/* Panel izquierdo / principal */}
                         <div className={`flex flex-col ${panelMode && rightBookData ? 'w-1/2 border-r border-white/10' : 'w-full'} overflow-hidden`}>
-                            {currentBookData.type === 'epub' ? (
+                            {!stableCurrentBookData.file ? (
+                                readerLoader(`Leyendo ${currentBookData.name || 'el libro'} de tu carpeta...`)
+                            ) : currentBookData.type === 'epub' ? (
                                 <EpubReaderBoundary onClose={closeBook} resetKey={currentBookData.id}>
                                     <Suspense fallback={readerLoader(`Abriendo ${currentBookData.name || 'libro'}...`)}>
                                         <EpubReader
@@ -2934,6 +2999,25 @@ const splitBookTags = (value) => String(value || '')
                                             onGoToLibrary={() => setView('library')}
                                             onToggleSpread={toggleSpreadLayout}
                                             onPersistReaderPreferences={persistEpubReaderPreferences}
+                                            isBackground={view !== 'reader'}
+                                        />
+                                    </Suspense>
+                                </EpubReaderBoundary>
+                            ) : currentBookData.type === 'comic' ? (
+                                <EpubReaderBoundary onClose={closeBook} resetKey={currentBookData.id}>
+                                    <Suspense fallback={readerLoader(`Abriendo ${currentBookData.name || 'cómic'}...`)}>
+                                        <ComicReader
+                                        key={currentBookData.id}
+                                        bookData={stableCurrentBookData}
+                                        targetPage={currentTargetCfi}
+                                        onClose={closeBook}
+                                        tabs={tabs} activeTabId={activeTabId} allBooks={readerTabBooks}
+                                        onSwitchTab={switchReaderTab}
+                                        onCloseTab={closeTab}
+                                        onGoToLibrary={() => setView('library')}
+                                        updateLocationAndProgress={updateBookLocation}
+                                        onStatsUpdate={handleReaderPageTurn}
+                                        onPersistReaderPreferences={persistEpubReaderPreferences}
                                         />
                                     </Suspense>
                                 </EpubReaderBoundary>
@@ -2951,6 +3035,7 @@ const splitBookTags = (value) => String(value || '')
                                         onOpenSettings={() => setSettingsOpen(true)}
                                         onOpenBookInfo={() => setActiveBookModal(booksById.get(currentBookData.id) || currentBookData)}
                                         onPersistPdfZoom={persistPdfZoom}
+                                        onPersistReaderPreferences={persistEpubReaderPreferences}
                                         updateLocationAndProgress={updateBookLocation}
                                         toggleBookmark={toggleBookmarkInApp}
                                         onStatsUpdate={handleReaderPageTurn}
@@ -2980,7 +3065,9 @@ const splitBookTags = (value) => String(value || '')
                                     })}
                                     <button onClick={() => { setPanelMode(false); setRightTabId(null); }} aria-label="Cerrar panel dividido" className="ml-auto px-2 text-white/40 hover:text-white transition text-lg">×</button>
                                 </div>
-                                {rightBookData.type === 'epub' ? (
+                                {!stableRightBookData.file ? (
+                                    readerLoader(`Leyendo ${rightBookData.name || 'el libro'} de tu carpeta...`)
+                                ) : rightBookData.type === 'epub' ? (
                                     <EpubReaderBoundary onClose={() => { setPanelMode(false); setRightTabId(null); }} resetKey={rightBookData.id}>
                                         <Suspense fallback={readerLoader(`Abriendo ${rightBookData.name || 'libro'}...`)}>
                                             <EpubReader
@@ -3008,6 +3095,20 @@ const splitBookTags = (value) => String(value || '')
                                             />
                                         </Suspense>
                                     </EpubReaderBoundary>
+                                ) : rightBookData.type === 'comic' ? (
+                                    <EpubReaderBoundary onClose={() => { setPanelMode(false); setRightTabId(null); }} resetKey={rightBookData.id}>
+                                        <Suspense fallback={readerLoader(`Abriendo ${rightBookData.name || 'cómic'}...`)}>
+                                            <ComicReader
+                                            key={rightBookData.id}
+                                            bookData={stableRightBookData}
+                                            targetPage={tabTargetCfi[rightTabId] || null}
+                                            onClose={() => { setPanelMode(false); setRightTabId(null); }}
+                                            updateLocationAndProgress={updateBookLocation}
+                                            onStatsUpdate={handleReaderPageTurn}
+                                            onPersistReaderPreferences={persistEpubReaderPreferences}
+                                            />
+                                        </Suspense>
+                                    </EpubReaderBoundary>
                                 ) : (
                                     <EpubReaderBoundary onClose={() => { setPanelMode(false); setRightTabId(null); }} resetKey={rightBookData.id}>
                                         <Suspense fallback={readerLoader(`Abriendo ${rightBookData.name || 'documento'}...`)}>
@@ -3021,6 +3122,7 @@ const splitBookTags = (value) => String(value || '')
                                             onOpenSettings={() => setSettingsOpen(true)}
                                             onOpenBookInfo={() => setActiveBookModal(booksById.get(rightBookData.id) || rightBookData)}
                                             onPersistPdfZoom={persistPdfZoom}
+                                            onPersistReaderPreferences={persistEpubReaderPreferences}
                                             updateLocationAndProgress={updateBookLocation}
                                             toggleBookmark={toggleBookmarkInApp}
                                             onStatsUpdate={handleReaderPageTurn}

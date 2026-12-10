@@ -22,7 +22,7 @@ export function filterBooksForPalette(query, books, limit = 6) {
         .map(book => ({
             id: `book-${book.id}`,
             bookId: book.id,
-            icon: book.type === 'pdf' ? '📄' : '📖',
+            icon: book.type === 'pdf' ? '📄' : book.type === 'comic' ? '💬' : '📖',
             label: book.name,
             hint: book.author ? `${book.author} · ${book.progress || 0}%` : `${book.progress || 0}%`,
         }));

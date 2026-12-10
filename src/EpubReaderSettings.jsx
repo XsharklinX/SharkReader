@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Icons } from './icons';
 
 const CUSTOM_THEMES_KEY = 'sr_custom_themes';
 
@@ -64,6 +65,8 @@ export default function EpubReaderSettings({
     paragraphSpacing, setParagraphSpacing,
     columnWidth, setColumnWidth,
     applyReadingPreset,
+    bar = false,
+    onOpen,
 }) {
     const [customThemes, setCustomThemes] = useState(loadCustomThemes);
     const [newThemeName, setNewThemeName] = useState('');
@@ -95,11 +98,20 @@ export default function EpubReaderSettings({
 
     return (
         <div className="relative" onClick={e => e.stopPropagation()}>
-            <button
-                onClick={() => { setShowFontMenu(p => !p); setShowToc(false); setShowBrightness(false); setShowAutoScrollPanel(false); }}
-                className={`font-black text-sm px-2 py-1.5 rounded-xl transition ${showFontMenu ? 'bg-white/25' : 'hover:bg-white/15'}`}
-                title="Tipografía"
-            >Aa</button>
+            {bar ? (
+                <button
+                    onClick={() => { setShowFontMenu(p => !p); setShowToc(false); setShowBrightness(false); setShowAutoScrollPanel(false); onOpen?.(); }}
+                    className="rb-btn"
+                    aria-expanded={showFontMenu}
+                    title="Letra, tamaño, márgenes y colores"
+                ><Icons.TextSize /><span className="hidden md:inline">Texto</span></button>
+            ) : (
+                <button
+                    onClick={() => { setShowFontMenu(p => !p); setShowToc(false); setShowBrightness(false); setShowAutoScrollPanel(false); onOpen?.(); }}
+                    className={`font-black text-sm px-2 py-1.5 rounded-xl transition ${showFontMenu ? 'bg-white/25' : 'hover:bg-white/15'}`}
+                    title="Tipografía"
+                >Aa</button>
+            )}
             {showFontMenu && (
                 <div className={dock ? "dock-popup active" : "topbar-popup active"} style={{ minWidth: '260px', maxHeight: '480px', overflowY: 'auto' }} onWheel={e => e.stopPropagation()}>
                     <p className="text-[9px] font-black uppercase opacity-40 tracking-widest mb-2">Presets de lectura</p>

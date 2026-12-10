@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { saveAppData } from '../db';
 import { useStableReaderBook } from './useStableReaderBook';
 import { buildReaderSessionSnapshot } from '../readerSession';
+import { localDateKey } from '../localDate';
 
 // Dominio de "orquestación del lector": qué tabs hay abiertas, cuál está activa,
 // el panel derecho (split view) y los saltos a CFI pendientes por tab. Extraído
@@ -22,6 +23,7 @@ export function useReaderOrchestration({
     isStateHydrated,
     isResettingRef,
     openBookNotifyTimerRef,
+    readerFrozen = true,
 }) {
     const [tabs, setTabs] = useState([]);
     const [activeTabId, setActiveTabId] = useState(null);
@@ -128,7 +130,7 @@ export function useReaderOrchestration({
                     if (addonsRef.current.autoBookmark && book.lastLocation) {
                         const alreadyBookmarked = book.bookmarks?.some(bm => bm.cfi === book.lastLocation);
                         if (!alreadyBookmarked) {
-                            const autoMark = { cfi: book.lastLocation, note: `📌 Auto — ${new Date().toISOString().slice(0, 10)}`, date: new Date().toISOString().slice(0, 10) };
+                            const autoMark = { cfi: book.lastLocation, note: `📌 Auto — ${localDateKey()}`, date: localDateKey() };
                             const now = Date.now();
                             return booksSnap.map(b => b.id === closingTab.bookId ? {
                                 ...b,
@@ -188,14 +190,14 @@ export function useReaderOrchestration({
 
     const activeTab = tabs.find(t => t.id === activeTabId);
     const currentBookData = useMemo(() => activeTab ? booksById.get(activeTab.bookId) || null : null, [activeTab, booksById]);
-    const stableCurrentBookData = useStableReaderBook(currentBookData);
+    const stableCurrentBookData = useStableReaderBook(currentBookData, readerFrozen);
     const currentTargetCfi = tabTargetCfi[activeTabId] || null;
     const rightBookData = useMemo(() => {
         if (!panelMode || !rightTabId) return null;
         const rt = tabs.find(t => t.id === rightTabId);
         return rt ? booksById.get(rt.bookId) || null : null;
     }, [panelMode, rightTabId, tabs, booksById]);
-    const stableRightBookData = useStableReaderBook(rightBookData);
+    const stableRightBookData = useStableReaderBook(rightBookData, readerFrozen);
 
     return {
         tabs, setTabs,

@@ -1,6 +1,7 @@
 import React, { useMemo, useState, lazy, Suspense } from 'react';
 import { ACHIEVEMENTS, RARITY, isAchievementVisible } from './achievements';
 import { CHALLENGE_TEMPLATES, computeChallengeProgress } from './challenges';
+import { localDateKey } from './localDate';
 const YearWrapped = lazy(() => import('./YearWrapped'));
 
 const MONTHS_SHORT = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -90,7 +91,7 @@ const AnalyticsView = ({ stats, books, vocabulary, achievements, yearlyGoal, add
     const [planGoal, setPlanGoal] = useState('');
     const [planDate, setPlanDate] = useState(() => {
         const d = new Date(); d.setFullYear(d.getFullYear() + 1);
-        return d.toISOString().slice(0, 10);
+        return localDateKey(d);
     });
 
     // ── Heatmap ──────────────────────────────────────────────────────────────

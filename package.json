@@ -1,6 +1,6 @@
 {
   "name": "sharkreader",
-  "version": "3.6.0",
+  "version": "3.6.1",
   "description": "Lector de EPUB y PDF local-first con IA, anotaciones, analíticas y workshop de addons",
   "main": "main.js",
   "author": "David Bonilla",
@@ -33,6 +33,10 @@
     },
     "files": [
       "main.js",
+      "lanSync.js",
+      "ocrWindows.js",
+      "libraryFolder.js",
+      "cbrMain.js",
       "preload.js",
       "dist-renderer/**",
       "icon_build.ico",
@@ -88,9 +92,12 @@
   "dependencies": {
     "electron-updater": "^6.8.3",
     "epubjs": "^0.3.93",
+    "foliate-js": "1.0.1",
     "jszip": "^3.10.1",
     "lie": "~3.3.0",
+    "mammoth": "1.13.1",
     "msedge-tts": "^2.0.7",
+    "node-unrar-js": "2.0.2",
     "pako": "~1.0.2",
     "pdfjs-dist": "^5.6.205",
     "react": "^19.2.5",

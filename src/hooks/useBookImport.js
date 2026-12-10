@@ -9,6 +9,39 @@ import {
     toStoredBookRecord,
 } from '../bookModel';
 import { buildNewBookRecord } from '../bookImportHelpers';
+import { IMPORT_PATTERN, convertForImport } from '../formats/importConvert';
+import { getLibraryFolder, isInsideFolder } from '../linkedLibrary';
+
+// B5: con una carpeta de biblioteca (que no sea de Calibre), lo que se importa
+// se copia allí y el libro queda enlazado al archivo, no guardado en la app.
+// Si la copia falla, el libro se guarda en la app como siempre.
+async function linkToLibraryFolder(books, originals) {
+    const folder = getLibraryFolder();
+    const api = typeof window !== 'undefined' ? window.electronAPI : null;
+    if (!folder?.path || folder.isCalibre || !api?.libraryAdd) return { books, failed: 0 };
+    let failed = 0;
+    const out = [];
+    for (const book of books) {
+        const original = originals.get(book.file) || book.file;
+        try {
+            let dest = null;
+            if (original.sourcePath && isInsideFolder(folder.path, original.sourcePath)) {
+                dest = original.sourcePath;
+            } else {
+                const res = await api.libraryAdd(folder.path, original.name, await original.arrayBuffer());
+                if (!res?.ok) throw new Error(res?.msg || res?.code || 'no se pudo copiar');
+                dest = res.path;
+            }
+            try { book.file.sourcePath = dest; } catch { /* nada */ }
+            out.push({ ...book, storage: 'disk', missing: false, sourcePath: dest });
+        } catch (err) {
+            console.warn('[SharkReader] No se pudo copiar a la carpeta de la biblioteca:', original.name, err);
+            failed += 1;
+            out.push(book);
+        }
+    }
+    return { books: out, failed };
+}
 
 // Motivo corto y humano para cada código de error que puede devolver
 // main.js al leer un archivo — antes todo caía en el mismo "No se pudo leer
@@ -21,6 +54,7 @@ const IMPORT_ERROR_LABELS = {
     EPERM: 'Sin permisos para leerlo',
     EISDIR: 'Es una carpeta, no un archivo',
     UNREADABLE: 'No se pudo leer',
+    CONVERSION: 'No se pudo convertir',
 };
 
 export const describeImportErrorCode = (code) => IMPORT_ERROR_LABELS[code] || 'No se pudo importar';
@@ -95,8 +129,30 @@ export function useBookImport({
     }, []);
 
     const processFiles = useCallback(async (files, options = {}) => {
-        const valid = files.filter(f => /\.(epub|pdf)$/i.test(f.name));
-        if (!valid.length) { showNoticeToast('Solo se aceptan archivos .epub y .pdf', 'warning'); return; }
+        const importable = files.filter(f => IMPORT_PATTERN.test(f.name));
+        if (!importable.length) { showNoticeToast('Ese formato no se puede abrir. Se admiten EPUB, PDF, MOBI, AZW3, FB2, TXT, Word y cómics CBZ/CBR.', 'warning'); return; }
+        // B3: MOBI, AZW3, FB2, TXT, Markdown y Word se convierten a EPUB; CBR a CBZ.
+        const valid = [];
+        const originals = new Map();
+        const conversionFailures = [];
+        for (const original of importable) {
+            if (options.shouldContinue && !options.shouldContinue()) break;
+            try {
+                const { file: converted, converted: changed } = await convertForImport(original);
+                if (changed && original.sourcePath) converted.sourcePath = original.sourcePath;
+                valid.push(converted);
+                originals.set(converted, original);
+            } catch (err) {
+                conversionFailures.push(`«${original.name}»: ${err?.message || 'no se pudo leer'}`);
+                options.onFileSkipped?.(original, 'CONVERSION');
+            }
+        }
+        if (conversionFailures.length) {
+            showNoticeToast(conversionFailures.length === 1
+                ? `No se pudo abrir ${conversionFailures[0]}`
+                : `${conversionFailures.length} archivos no se pudieron abrir. ${conversionFailures[0]}`, 'warning');
+        }
+        if (!valid.length) return { added: 0, skipped: conversionFailures.length };
         if (options.shouldContinue && !options.shouldContinue()) {
             return { added: 0, skipped: 0, cancelled: true };
         }
@@ -143,9 +199,14 @@ export function useBookImport({
             ]);
 
         const unknownAuthor = t.unknownAuthor || 'Autor desconocido';
-        const newBooks = uniqueValid.map(file =>
-            buildNewBookRecord(file, { unknownAuthorLabel: unknownAuthor })
+        const linked = await linkToLibraryFolder(
+            uniqueValid.map(file => buildNewBookRecord(file, { unknownAuthorLabel: unknownAuthor })),
+            originals,
         );
+        const newBooks = linked.books;
+        if (linked.failed) {
+            showNoticeToast(`${linked.failed} ${linked.failed === 1 ? 'libro no se pudo copiar' : 'libros no se pudieron copiar'} a tu carpeta; se ${linked.failed === 1 ? 'guardó' : 'guardaron'} en la app.`, 'warning');
+        }
 
         newBooks.forEach(book => {
             bookDedupKeysRef.current.add(getBookDedupKey(book));
@@ -172,6 +233,31 @@ export function useBookImport({
                     options.onMetadataProcessed?.(book, result);
                 };
 
+                if (book.type === 'comic') {
+                    // Portada del cómic: su primera página.
+                    try {
+                        const { comicFirstPage } = await import('../formats/comics.js');
+                        const first = await comicFirstPage(book.file);
+                        if (first) {
+                            const dataUrl = await new Promise((resolve, reject) => {
+                                const reader = new FileReader();
+                                reader.onload = () => resolve(reader.result);
+                                reader.onerror = reject;
+                                reader.readAsDataURL(first);
+                            });
+                            const cover = await resizeCoverDataUrl(dataUrl);
+                            const updated = { coverBase64: cover, coverUrl: cover, metadataUpdatedAt: Date.now(), updatedAt: Date.now() };
+                            startTransition(() => { setBooks(prev => updateBookInList(prev, book.id, updated)); });
+                            await saveBookToDB(toStoredBookRecord({ ...book, ...updated }, {}, { includeFile: false }));
+                            notifyMetadataProcessed(updated);
+                        }
+                    } catch (err) {
+                        console.warn('[SharkReader] Sin portada para el cómic:', book.name, err);
+                    }
+                    notifyMetadataProcessed(null);
+                    await yieldToUi();
+                    continue;
+                }
                 if (book.type !== 'epub') {
                     notifyMetadataProcessed(null);
                     await yieldToUi();
@@ -344,11 +430,13 @@ export function useBookImport({
                             activeFolderImportIdRef.current === nextBatch.sessionId
                         ),
                         onFileSkipped: (_, reason) => {
-                            if (reason !== 'duplicate') return;
+                            // Un archivo que no se pudo convertir también cuenta como
+                            // procesado: si no, la barra de la carpeta no llegaría al final.
+                            if (reason !== 'duplicate' && reason !== 'CONVERSION') return;
                             finishFolderImportOverlay(prev => {
                                 if (!prev || prev.sessionId !== nextBatch.sessionId) return prev;
                                 const metadataProcessed = Math.min(prev.total || 0, (prev.metadataProcessed || 0) + 1);
-                                const skippedDuplicates = (prev.skippedDuplicates || 0) + 1;
+                                const skippedDuplicates = (prev.skippedDuplicates || 0) + (reason === 'duplicate' ? 1 : 0);
                                 const readyForDone = prev.scanFinished && metadataProcessed >= (prev.total || 0) && folderImportQueueRef.current.length === 0;
                                 return {
                                     ...prev,

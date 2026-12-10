@@ -17,18 +17,21 @@ const isSameReaderBookSnapshot = (previous, next) => {
         && previous.metadataUpdatedAt === next.metadataUpdatedAt;
 };
 
-export function useStableReaderBook(book) {
+// `frozen`: mientras el lector está a la vista, el libro no cambia con cada
+// página (lastLocation y progress no cuentan). Fuera del lector se sigue al
+// libro, para que al volver arranque en la posición guardada y no en la de
+// cuando se abrió.
+export const pickReaderSnapshot = (previous, book, frozen = true) => {
+    if (!book) return null;
+    if (frozen && isSameReaderBookSnapshot(previous, book)) return previous;
+    return book;
+};
+
+export function useStableReaderBook(book, frozen = true) {
     const snapshotRef = useRef(null);
 
     return useMemo(() => {
-        if (!book) {
-            snapshotRef.current = null;
-            return null;
-        }
-        if (isSameReaderBookSnapshot(snapshotRef.current, book)) {
-            return snapshotRef.current;
-        }
-        snapshotRef.current = book;
-        return book;
-    }, [book]);
+        snapshotRef.current = pickReaderSnapshot(snapshotRef.current, book, frozen);
+        return snapshotRef.current;
+    }, [book, frozen]);
 }

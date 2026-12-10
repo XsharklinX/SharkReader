@@ -2,6 +2,64 @@ import React from 'react';
 import { Icons } from './icons';
 import BookCard from './BookCard';
 import QuickEditCard from './QuickEditCard';
+import { pickContinueReading } from './continueReading';
+
+// B1 — «Seguir leyendo»: lo que estás leyendo, arriba, con en qué capítulo vas.
+const ContinueReadingStrip = React.memo(({ books, openBook, openBookIds, handleContextMenu }) => {
+    const items = React.useMemo(() => pickContinueReading(books), [books]);
+    if (items.length === 0) return null;
+    return (
+        <section aria-label="Seguir leyendo" className="mb-8 fade-in">
+            <h2 className="mb-3 text-[11px] font-black uppercase tracking-[0.2em] opacity-45">Seguir leyendo</h2>
+            <div className={`grid gap-4 ${items.length > 1 ? 'md:grid-cols-[1.2fr_1fr]' : 'md:max-w-[640px]'}`}>
+                {items.map(({ book, kind }, index) => {
+                    const progress = Math.round(Number(book.progress) || 0);
+                    let chapter = '';
+                    try { chapter = localStorage.getItem(`sr_last_chapter_${book.id}`) || ''; } catch (_) { chapter = ''; }
+                    const primary = index === 0;
+                    const line = kind === 'reading'
+                        ? [chapter, `${progress} %`].filter(Boolean).join(' · ')
+                        : kind === 'next-in-series'
+                            ? `Siguiente de «${book.series}»${book.seriesIndex ? ` · n.º ${book.seriesIndex}` : ''}`
+                            : 'Añadido hace poco';
+                    return (
+                        <div key={book.id}
+                            className="flex gap-4 rounded-2xl border p-3.5 transition hover:border-[var(--highlight)]"
+                            style={{ backgroundColor: 'var(--surface-bg)', borderColor: 'var(--border-color)' }}
+                            onContextMenu={(e) => handleContextMenu(e, book)}>
+                            <button onClick={() => openBook(book.id)} tabIndex={-1} aria-hidden="true"
+                                className="w-[72px] h-[108px] flex-shrink-0 overflow-hidden rounded-lg bg-cover bg-center shadow-lg flex items-center justify-center text-white text-xl font-black"
+                                style={{ backgroundImage: book.coverUrl ? `url(${book.coverUrl})` : 'none', backgroundColor: book.color || '#334155' }}>
+                                {!book.coverUrl && (book.name || '?').charAt(0)}
+                            </button>
+                            <div className="flex min-w-0 flex-1 flex-col">
+                                <p className="truncate text-[15px] font-black leading-tight">{book.name}</p>
+                                {book.author && <p className="truncate text-xs opacity-55 mt-0.5">{book.author}</p>}
+                                <p className="truncate text-xs font-semibold opacity-75 mt-2">{line}</p>
+                                {kind === 'reading' && (
+                                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full" style={{ backgroundColor: 'var(--border-color)' }}>
+                                        <div className="h-full rounded-full" style={{ width: `${progress}%`, backgroundColor: 'var(--highlight)' }} />
+                                    </div>
+                                )}
+                                <div className="mt-auto flex items-center gap-2 pt-2">
+                                    <button onClick={() => openBook(book.id)}
+                                        className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-black transition hover:opacity-90"
+                                        style={primary
+                                            ? { backgroundColor: 'var(--highlight)', color: '#fff' }
+                                            : { border: '1px solid var(--border-color)', color: 'var(--text-color)' }}>
+                                        <span aria-hidden="true">▶</span> {kind === 'reading' ? 'Seguir' : 'Empezar'}
+                                        <span className="sr-only">: {book.name}</span>
+                                    </button>
+                                    {openBookIds?.has(book.id) && <span className="text-[10px] font-black text-green-500">● Abierto</span>}
+                                </div>
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+        </section>
+    );
+});
 
 const LibraryBookItem = React.memo(({
     book,
@@ -256,6 +314,9 @@ const LibraryView = React.forwardRef(({
             {/* Vista de cuadrícula normal */}
             {!searchTerm && (
                 <>
+                    {currentFilter === 'all' && !isSelecting && libraryView !== 'series' && displayedBooks.length > 0 && (
+                        <ContinueReadingStrip books={displayedBooks} openBook={openBook} openBookIds={openBookIds} handleContextMenu={handleContextMenu} />
+                    )}
                     {displayedBooks.length === 0 && (() => {
                         const isSearch = !!searchTerm.trim();
                         const isFiltered = currentFilter !== 'all';
@@ -270,7 +331,7 @@ const LibraryView = React.forwardRef(({
                             shelf: { emoji: '⏸', title: 'Esta estantería está vacía', sub: 'Nada en este filtro automático por ahora.', accent: '#fb923c', sharkyMood: 'curious' },
                             recents: { emoji: '🕐', title: 'Sin actividad reciente', sub: 'Los libros abiertos o añadidos recientemente aparecen aquí.', accent: '#38bdf8', sharkyMood: 'sleepy' },
                             filtered: { emoji: '🏷️', title: 'Sin resultados para este filtro', sub: 'Prueba a quitar alguno de los filtros activos.', accent: '#38bdf8', sharkyMood: 'curious' },
-                            empty: { emoji: '🦈', title: '¡Bienvenido a SharkReader!', sub: 'Tu biblioteca está vacía. Añade tu primer EPUB o PDF para empezar.', accent: 'var(--highlight)', sharkyMood: 'celebrate' },
+                            empty: { emoji: '🦈', title: '¡Bienvenido a SharkReader!', sub: 'Tu biblioteca está vacía. Añade tu primer libro para empezar.', accent: 'var(--highlight)', sharkyMood: 'celebrate' },
                         };
 
                         let cfg;
@@ -327,7 +388,7 @@ const LibraryView = React.forwardRef(({
                                     )}
                                     {isEmptyLibrary && (
                                         <p className="mt-4 text-[10px] opacity-35 max-w-[240px] leading-relaxed">
-                                            Arrastra archivos .epub o .pdf directamente a esta ventana
+                                            Arrastra tus libros directamente a esta ventana: EPUB, PDF, MOBI, FB2, Word, TXT o cómics
                                         </p>
                                     )}
                                 </div>

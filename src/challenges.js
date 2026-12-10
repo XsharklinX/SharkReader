@@ -1,3 +1,4 @@
+import { localDateKey } from './localDate';
 // Lógica pura de retos de lectura: plantillas, progreso y detección de completado.
 // Sin React ni side-effects para poder testearla igual que readingProgress.js.
 
@@ -130,7 +131,7 @@ export function isoWeekKey(now = new Date()) {
     // Retroceder hasta el lunes
     const day = (d.getDay() + 6) % 7;
     d.setDate(d.getDate() - day);
-    return d.toISOString().slice(0, 10);
+    return localDateKey(d);
 }
 
 // Estadísticas de la semana pasada (lunes a domingo anteriores a la semana actual).

@@ -74,7 +74,7 @@ const BookCard = React.memo(({
                 {!showCover && !book.loading && (
                     <div className="absolute inset-0 flex flex-col justify-between p-3"
                         style={{ background: `linear-gradient(160deg, ${book.color || '#334155'} 0%, color-mix(in srgb, ${book.color || '#334155'} 50%, #000) 100%)` }}>
-                        <div className="text-[9px] font-black uppercase tracking-widest opacity-40 text-white">EPUB</div>
+                        <div className="text-[9px] font-black uppercase tracking-widest opacity-40 text-white">{book.type === 'pdf' ? 'PDF' : book.type === 'comic' ? 'Cómic' : 'EPUB'}</div>
                         <div className="flex-1 flex items-center justify-center px-1 py-2">
                             <span className="text-white font-black text-center leading-tight"
                                 style={{ fontSize: 'clamp(9px, 14%, 15px)', textShadow: '0 1px 4px rgba(0,0,0,0.5)', display: '-webkit-box', WebkitLineClamp: 5, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
@@ -92,6 +92,12 @@ const BookCard = React.memo(({
                 {book.series && book.seriesIndex && (
                     <div className="absolute top-1.5 left-1.5 bg-black/70 backdrop-blur-sm text-white font-black rounded-md px-1.5 py-0.5 leading-none" style={{ fontSize: '9px', letterSpacing: '0.02em' }}>
                         #{book.seriesIndex}
+                    </div>
+                )}
+                {book.missing && !book.loading && (
+                    <div className="absolute inset-x-1.5 top-1/2 z-[2] -translate-y-1/2 rounded-md bg-black/75 px-1.5 py-1 text-center font-bold leading-tight text-amber-300 backdrop-blur-sm" style={{ fontSize: '9px' }}
+                        title={book.sourcePath || undefined}>
+                        No está en tu carpeta
                     </div>
                 )}
                 {!book.loading && (book.progress > 0 || book.lastReadDate > 0) && (

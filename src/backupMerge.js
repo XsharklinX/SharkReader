@@ -40,7 +40,10 @@ const mergeBookmarkArrays = (a = [], b = []) => {
     const seen = new Map();
     [...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].forEach(bm => {
         const key = `${bm.cfi}|${bm.note}`;
-        if (!seen.has(key)) seen.set(key, bm);
+        const prev = seen.get(key);
+        // Mismo subrayado en las dos copias: gana el de la nota del Cuaderno tocada
+        // más tarde (también si se borró: una nota borrada no vuelve).
+        if (!prev || (bm?.commentUpdatedAt || 0) > (prev.commentUpdatedAt || 0)) seen.set(key, bm);
     });
     return Array.from(seen.values());
 };

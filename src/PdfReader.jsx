@@ -8,6 +8,13 @@ import { buildPdfTtsBlocks, buildPdfTtsQueue } from './pdfTts';
 import { useReaderSearchTask } from './hooks/useReaderSearchTask';
 import ReaderSearchExcerpt from './ReaderSearchExcerpt';
 import { addDiagnosticEntry } from './diagnostics';
+import { localDateKey } from './localDate';
+import PdfTextView from './PdfTextView';
+import { FONTS } from './EpubReaderSettings';
+import { crearFuentePdf } from './pdfFuente';
+import { crearOcrEscritorio, ocrDisponible } from './pdfOcr';
+import { cajaDeContenido, unirCajas, recorteRelativo } from './pdfCrop';
+import { tieneTexto } from './pdfReflow';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
 
@@ -23,6 +30,57 @@ const HIGHLIGHT_COLORS = {
 
 const TTS_HIGHLIGHT_FILL = 'rgba(56, 189, 248, 0.20)';
 const TTS_CHUNK_MAX_LEN = 200;
+
+// M2 — Modo texto: si el PDF aún no tiene letra propia, se usa la del último
+// EPUB leído («tu letra»), y si no hay ninguno, la del lector EPUB por defecto.
+const defaultTextPrefs = (books) => {
+    const ultimo = (books || [])
+        .filter(b => b && b.type === 'epub' && b.readerPreferences && typeof b.readerPreferences === 'object' && b.readerPreferences.fontFamily)
+        .sort((a, b) => (b.lastReadDate || 0) - (a.lastReadDate || 0))[0];
+    const r = ultimo?.readerPreferences || {};
+    return { fontFamily: r.fontFamily || 'Inter', fontSize: r.fontSize || 110, lineHeight: r.lineHeight || 1.6 };
+};
+
+// Muestras repartidas por el documento (sin la portada, que suele ir a sangre)
+// para decidir un único recorte de márgenes para todo el PDF.
+const CROP_SAMPLES = 4;
+const detectPdfCrop = async (pdf, isCancelled) => {
+    const total = pdf.numPages;
+    const indices = [...new Set(Array.from({ length: CROP_SAMPLES }, (_, i) =>
+        Math.max(1, Math.min(total, Math.round(((i + 1) / (CROP_SAMPLES + 1)) * total)))))];
+    const cajas = [];
+    let ancho = 0;
+    let alto = 0;
+    for (const n of indices) {
+        if (isCancelled()) return undefined;
+        try {
+            const page = await pdf.getPage(n);
+            const vista = page.getViewport({ scale: 0.4 });
+            const lienzo = document.createElement('canvas');
+            lienzo.width = Math.max(1, Math.round(vista.width));
+            lienzo.height = Math.max(1, Math.round(vista.height));
+            const ctx = lienzo.getContext('2d', { willReadFrequently: true });
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, lienzo.width, lienzo.height);
+            await page.render({ canvasContext: ctx, viewport: vista }).promise;
+            const caja = cajaDeContenido(ctx.getImageData(0, 0, lienzo.width, lienzo.height));
+            // Todas las cajas en el tamaño de la primera página medida: una página
+            // apaisada entre verticales no descuadra el recorte.
+            if (!ancho) { ancho = lienzo.width; alto = lienzo.height; }
+            if (caja) {
+                const sx = ancho / lienzo.width;
+                const sy = alto / lienzo.height;
+                cajas.push({ x: caja.x * sx, y: caja.y * sy, w: caja.w * sx, h: caja.h * sy });
+            } else {
+                cajas.push(null);
+            }
+            lienzo.width = 0;
+        } catch (_) { /* una página que no se deja pintar no impide decidir con las demás */ }
+    }
+    // Ninguna página se pudo pintar: no se decide nada (ni se recuerda «sin márgenes»).
+    if (!ancho) return 'failed';
+    return recorteRelativo(unirCajas(cajas), ancho, alto);
+};
 
 const CANVAS_FILTER_PRESETS = {
     normal:   { label: 'Normal', icon: '☀', filter: 'none' },
@@ -86,7 +144,7 @@ function formatRemainingText(minutes, lang = 'es') {
 const PdfReader = ({
     bookData, targetPage, theme, t, lang = 'es', isFullscreen, focusMode,
     onClose, onOpenSettings, onOpenBookInfo,
-    updateLocationAndProgress, toggleBookmark, onStatsUpdate, onPersistPdfZoom,
+    updateLocationAndProgress, toggleBookmark, onStatsUpdate, onPersistPdfZoom, onPersistReaderPreferences,
     tabs, activeTabId, allBooks, onSwitchTab, onCloseTab, onGoToLibrary
 }) => {
     const canvasRef = useRef(null);
@@ -195,6 +253,60 @@ const PdfReader = ({
     const [outlineSearch, setOutlineSearch] = useState('');
     const canvasFilter = (CANVAS_FILTER_PRESETS[pdfFilterPreset] || CANVAS_FILTER_PRESETS.normal).filter;
 
+    // ── M2: PDF cómodo — recortar márgenes y modo texto (por libro) ──
+    const initialPdfPrefs = (bookData.readerPreferences && typeof bookData.readerPreferences === 'object') ? bookData.readerPreferences : {};
+    const cropKey = `sr_pdf_crop_${bookData.id}`;
+    const [cropOn, setCropOn] = useState(!!initialPdfPrefs.pdfCrop);
+    const [cropBox, setCropBox] = useState(() => {
+        try {
+            const raw = localStorage.getItem(cropKey);
+            return raw && raw !== 'none' ? JSON.parse(raw) : null;
+        } catch { return null; }
+    });
+    const [cropBusy, setCropBusy] = useState(false);
+    const [pdfNotice, setPdfNotice] = useState('');
+    const [pageDims, setPageDims] = useState({});
+    const [textMode, setTextMode] = useState(!!initialPdfPrefs.pdfTextMode);
+    const [textPrefs, setTextPrefs] = useState(() => initialPdfPrefs.pdfText || defaultTextPrefs(allBooks));
+    const [showTextMenu, setShowTextMenu] = useState(false);
+    const [ocrPage, setOcrPage] = useState(null);
+    const [textFuente, setTextFuente] = useState(null);
+    const [noText, setNoText] = useState(false);
+    const textViewRef = useRef(null);
+    const textModeRef = useRef(textMode);
+    useEffect(() => { textModeRef.current = textMode; }, [textMode]);
+    const cropActive = cropOn && !!cropBox && !textMode;
+
+    useEffect(() => {
+        if (!pdfNotice) return undefined;
+        const timer = setTimeout(() => setPdfNotice(''), 4000);
+        return () => clearTimeout(timer);
+    }, [pdfNotice]);
+
+    const toggleCrop = useCallback(() => {
+        if (cropOn) { setCropOn(false); return; }
+        let cached = null;
+        try { cached = localStorage.getItem(cropKey); } catch (_) {}
+        if (cached === 'none') { setPdfNotice('Este PDF casi no tiene márgenes que quitar.'); return; }
+        setCropOn(true);
+    }, [cropKey, cropOn]);
+
+    // Abrir el libro no cuenta como cambio: solo se guarda lo que se toca.
+    const persistedPrefsRef = useRef(null);
+    if (persistedPrefsRef.current === null) persistedPrefsRef.current = JSON.stringify({ pdfCrop: cropOn, pdfTextMode: textMode, pdfText: textPrefs });
+    useEffect(() => {
+        if (!onPersistReaderPreferences) return undefined;
+        const next = { pdfCrop: cropOn, pdfTextMode: textMode, pdfText: textPrefs };
+        const json = JSON.stringify(next);
+        if (json === persistedPrefsRef.current) return undefined;
+        const timer = setTimeout(() => {
+            persistedPrefsRef.current = json;
+            onPersistReaderPreferences(bookData.id, { ...(bookData.readerPreferences || {}), ...next });
+        }, 300);
+        return () => clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [cropOn, textMode, textPrefs]);
+
     useEffect(() => { currentPageRef.current = currentPage; }, [currentPage]);
     useEffect(() => { totalPagesRef.current = totalPages; }, [totalPages]);
     useEffect(() => {
@@ -250,7 +362,7 @@ const PdfReader = ({
             return { page: parseInt(b.cfi, 10) || 0, kind: b.kind === 'note' ? 'Nota' : 'Marcador', text: b.note || '' };
         }).filter(Boolean).sort((a, z) => a.page - z.page);
         if (!items.length) return;
-        const today = new Date().toISOString().slice(0, 10);
+        const today = localDateKey();
         const esc = (s) => String(s).replace(/"/g, "'");
         const lines = [
             '---',
@@ -379,9 +491,16 @@ const PdfReader = ({
             const baseVp = page.getViewport({ scale: 1 });
             const usableW = dual ? (containerW / 2 - 32) : (containerW - 48);
             const autoScale = Math.min(scale, usableW / baseVp.width);
-            const viewport = page.getViewport({ scale: Math.max(autoScale, 0.7) });
+            let finalScale = Math.max(autoScale, 0.7);
+            // Con los márgenes recortados, lo que tiene que caber es el trozo
+            // con texto: la página se pinta más grande y el marco la recorta.
+            if (cropActive && cropBox) finalScale = Math.min(finalScale / cropBox.w, usableW / (baseVp.width * cropBox.w));
+            const viewport = page.getViewport({ scale: finalScale });
             canvas.width = viewport.width;
             canvas.height = viewport.height;
+            const slot = canvas === canvasRef2.current ? 'b' : 'a';
+            setPageDims(prev => (prev[slot]?.w === viewport.width && prev[slot]?.h === viewport.height)
+                ? prev : { ...prev, [slot]: { w: viewport.width, h: viewport.height } });
             const ctx = canvas.getContext('2d');
             const task = page.render({ canvasContext: ctx, viewport });
             taskRef.current = task;
@@ -403,7 +522,7 @@ const PdfReader = ({
         } catch (err) {
             if (err?.name !== 'RenderingCancelledException') console.error('Render error:', err);
         }
-    }, [scale]);
+    }, [scale, cropActive, cropBox]);
 
     // Render page + text layer
     useEffect(() => {
@@ -442,7 +561,67 @@ const PdfReader = ({
             try { renderTaskRef.current?.cancel?.(); } catch (_) {}
             try { renderTaskRef2.current?.cancel?.(); } catch (_) {}
         };
-    }, [pdfRef.current, currentPage, scale, totalPages, isLoading, dualPage]);
+    }, [pdfRef.current, currentPage, scale, totalPages, isLoading, dualPage, textMode, cropActive, cropBox, renderPage]);
+
+    // Modo texto: no hay canvas que pintar, pero el progreso se guarda igual.
+    useEffect(() => {
+        if (!textMode || !totalPages || isLoading) return;
+        if (lastTrackedPageRef.current !== currentPage) {
+            lastTrackedPageRef.current = currentPage;
+            updateLocationAndProgress(bookData.id, String(currentPage), Math.round((currentPage / totalPages) * 100));
+            onStatsUpdate && onStatsUpdate(1);
+        }
+        setInputPage(String(currentPage));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [textMode, currentPage, totalPages, isLoading]);
+
+    // Recorte: se calcula una vez por libro y se recuerda.
+    useEffect(() => {
+        if (!cropOn || cropBox || isLoading || !pdfRef.current) return undefined;
+        let cancelled = false;
+        setCropBusy(true);
+        detectPdfCrop(pdfRef.current, () => cancelled).then((box) => {
+            if (cancelled || box === undefined) return;
+            if (box === 'failed') {
+                setCropOn(false);
+                setPdfNotice('No se pudieron medir los márgenes de este PDF. Prueba otra vez más tarde.');
+                return;
+            }
+            try { localStorage.setItem(cropKey, box ? JSON.stringify(box) : 'none'); } catch (_) {}
+            if (box) setCropBox(box);
+            else { setCropOn(false); setPdfNotice('Este PDF casi no tiene márgenes que quitar.'); }
+        }).finally(() => { if (!cancelled) setCropBusy(false); });
+        return () => { cancelled = true; setCropBusy(false); };
+    }, [cropOn, cropBox, isLoading, cropKey]);
+
+    // Fuente del texto (pdf.js u OCR de Windows), creada al entrar en modo texto.
+    useEffect(() => {
+        if (!textMode || isLoading || !pdfRef.current || textFuente) return undefined;
+        const pdf = pdfRef.current;
+        const ocr = ocrDisponible()
+            ? crearOcrEscritorio({
+                bookId: bookData.id,
+                lang: bookData.language || lang,
+                alEmpezar: (n) => setOcrPage(n),
+                alTerminar: () => setOcrPage(null),
+            })
+            : undefined;
+        const fuente = crearFuentePdf(pdf, { ocr });
+        setTextFuente(fuente);
+        let cancelled = false;
+        if (!ocr) {
+            const muestra = Math.min(pdf.numPages, 3);
+            fuente.paginas(1, muestra).then((paginas) => {
+                if (!cancelled) setNoText(!tieneTexto(paginas));
+            }).catch(() => {});
+        }
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [textMode, isLoading, textFuente]);
+
+    const changeTextSize = useCallback((delta) => {
+        setTextPrefs(p => ({ ...p, fontSize: delta === 0 ? 110 : Math.min(220, Math.max(70, (p.fontSize || 110) + delta)) }));
+    }, []);
 
     const goTo = useCallback((n) => {
         if (!totalPages) return;
@@ -487,6 +666,11 @@ const PdfReader = ({
 
     useEffect(() => {
         const onKey = (e) => {
+            if (textModeRef.current && (e.ctrlKey || e.metaKey) && ['=', '+', '-', '0'].includes(e.key)) {
+                e.preventDefault();
+                changeTextSize(e.key === '-' ? -10 : e.key === '0' ? 0 : 10);
+                return;
+            }
             if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); setScale(s => Math.min(4, parseFloat((s + 0.2).toFixed(1)))); return; }
             if ((e.ctrlKey || e.metaKey) && e.key === '-') { e.preventDefault(); setScale(s => Math.max(0.7, parseFloat((s - 0.2).toFixed(1)))); return; }
             if ((e.ctrlKey || e.metaKey) && e.key === '0') { e.preventDefault(); setScale(1.2); return; }
@@ -499,12 +683,22 @@ const PdfReader = ({
                 activeElement?.isContentEditable
             ) return;
             if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBackHistory(); return; }
+            if (textModeRef.current) {
+                // En modo texto las teclas desplazan el texto, no pasan de folio.
+                const view = textViewRef.current;
+                if (!view) return;
+                const screen = view.clientHeight * 0.9;
+                const step = { ArrowDown: 60, ArrowUp: -60, PageDown: screen, PageUp: -screen, ' ': e.shiftKey ? -screen : screen, ArrowRight: screen, ArrowLeft: -screen }[e.key];
+                if (step) { e.preventDefault(); view.scrollBy({ top: step, behavior: Math.abs(step) > 100 ? 'smooth' : 'auto' }); }
+                if (e.key === 'Home') view.scrollTo({ top: 0 });
+                return;
+            }
             if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') prevPage();
             if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextPage();
         };
         document.addEventListener('keydown', onKey);
         return () => document.removeEventListener('keydown', onKey);
-    }, [prevPage, nextPage, goBackHistory]);
+    }, [prevPage, nextPage, goBackHistory, changeTextSize]);
 
     const handleWheel = (e) => {
         if (e.ctrlKey || e.metaKey) {
@@ -1025,6 +1219,25 @@ const PdfReader = ({
         const remaining = Math.max(1, Math.round(estimatedTotal - readingMinutes));
         return formatRemainingText(remaining, lang);
     })();
+    // Marco de una página: con los márgenes recortados, la página entera se
+    // desplaza dentro de un marco más pequeño. Las capas (texto, subrayados,
+    // voz) van en porcentajes de la página, así que se mueven con ella.
+    const framePage = (slot, innerRef, children) => {
+        if (!cropActive) {
+            return <div ref={innerRef} style={{ position: 'relative', display: 'inline-block', lineHeight: 0 }}>{children}</div>;
+        }
+        const d = pageDims[slot];
+        return (
+            <div className="pdf-crop-frame" style={{ width: d ? d.w * cropBox.w : 0, height: d ? d.h * cropBox.h : 0 }}>
+                <div ref={innerRef} style={{
+                    position: 'relative', lineHeight: 0,
+                    width: d ? d.w : undefined, height: d ? d.h : undefined,
+                    transform: d ? `translate(${-d.w * cropBox.x}px, ${-d.h * cropBox.y}px)` : undefined,
+                }}>{children}</div>
+            </div>
+        );
+    };
+
     const bgColor = theme === 'dark' ? '#0f172a' : theme === 'sepia' ? '#f5f0e8' : '#f8fafc';
 
     return (
@@ -1095,14 +1308,72 @@ const PdfReader = ({
                         </div>
 
                         <div className="flex items-center gap-1 flex-shrink-0">
-                            {/* Zoom */}
-                            <div className="flex items-center bg-black/20 rounded-xl overflow-hidden">
-                                <button onClick={() => setScale(s => Math.max(0.7, parseFloat((s - 0.2).toFixed(1))))}
-                                    aria-label="Alejar" className="px-2 py-1.5 hover:bg-white/20 transition font-bold text-base leading-none">−</button>
-                                <span className="px-2 text-xs font-black min-w-[44px] text-center">{Math.round(scale * 100)}%</span>
-                                <button onClick={() => setScale(s => Math.min(4, parseFloat((s + 0.2).toFixed(1))))}
-                                    aria-label="Acercar" className="px-2 py-1.5 hover:bg-white/20 transition font-bold text-base leading-none">+</button>
+                            {/* M2: Página / Texto */}
+                            <div className="flex items-center bg-black/20 rounded-xl overflow-hidden" role="group" aria-label="Cómo ver el PDF">
+                                <button onClick={() => { setTextMode(false); setShowTextMenu(false); }} aria-pressed={!textMode}
+                                    className={`px-2.5 py-1.5 text-xs font-black transition ${!textMode ? 'bg-white/25' : 'hover:bg-white/15 opacity-75'}`}
+                                    title="Ver el PDF tal cual, página a página">Página</button>
+                                <button onClick={() => { setTextMode(true); setShowFilterMenu(false); }} aria-pressed={textMode}
+                                    className={`px-2.5 py-1.5 text-xs font-black transition ${textMode ? 'bg-white/25' : 'hover:bg-white/15 opacity-75'}`}
+                                    title="Leer el PDF como texto que fluye, con tu letra, tamaño y tema">Texto</button>
                             </div>
+                            {!textMode ? (
+                                <>
+                                    <button onClick={toggleCrop} aria-pressed={cropOn}
+                                        className={`p-1.5 rounded-xl transition flex items-center gap-1 text-xs font-black ${cropOn ? 'bg-white/25' : 'hover:bg-white/15'}`}
+                                        title={cropOn ? 'Volver a enseñar los márgenes' : 'Quitar los márgenes blancos para que el texto llene la pantalla'}>
+                                        <Icons.Crop />
+                                        <span className="hidden lg:inline">{cropBusy ? 'Midiendo…' : 'Márgenes'}</span>
+                                    </button>
+                                    {/* Zoom */}
+                                    <div className="flex items-center bg-black/20 rounded-xl overflow-hidden">
+                                        <button onClick={() => setScale(s => Math.max(0.7, parseFloat((s - 0.2).toFixed(1))))}
+                                            aria-label="Alejar" className="px-2 py-1.5 hover:bg-white/20 transition font-bold text-base leading-none">−</button>
+                                        <span className="px-2 text-xs font-black min-w-[44px] text-center">{Math.round(scale * 100)}%</span>
+                                        <button onClick={() => setScale(s => Math.min(4, parseFloat((s + 0.2).toFixed(1))))}
+                                            aria-label="Acercar" className="px-2 py-1.5 hover:bg-white/20 transition font-bold text-base leading-none">+</button>
+                                    </div>
+                                </>
+                            ) : (
+                                <>
+                                    {/* Tamaño de letra del modo texto */}
+                                    <div className="flex items-center bg-black/20 rounded-xl overflow-hidden">
+                                        <button onClick={() => changeTextSize(-10)} aria-label="Letra más pequeña"
+                                            className="px-2 py-1.5 hover:bg-white/20 transition font-bold text-xs leading-none">A−</button>
+                                        <span className="px-1 text-xs font-black min-w-[44px] text-center">{textPrefs.fontSize}%</span>
+                                        <button onClick={() => changeTextSize(10)} aria-label="Letra más grande"
+                                            className="px-2 py-1.5 hover:bg-white/20 transition font-bold text-sm leading-none">A+</button>
+                                    </div>
+                                    <div className="relative" onClick={e => e.stopPropagation()}>
+                                        <button onClick={() => setShowTextMenu(p => !p)} aria-expanded={showTextMenu}
+                                            className={`p-1.5 rounded-xl transition flex items-center gap-1 text-xs font-black ${showTextMenu ? 'bg-white/25' : 'hover:bg-white/15'}`}
+                                            title="Letra e interlineado del modo texto">
+                                            <Icons.TextSize /><span className="hidden lg:inline">Letra</span>
+                                        </button>
+                                        {showTextMenu && (
+                                            <div className="topbar-popup active" style={{ minWidth: '220px' }}>
+                                                <p className="text-[10px] font-black uppercase opacity-50 tracking-widest mb-2">Letra</p>
+                                                <div className="flex flex-col gap-1 mb-3">
+                                                    {FONTS.map(f => (
+                                                        <button key={f.id} onClick={() => setTextPrefs(p => ({ ...p, fontFamily: f.id }))}
+                                                            className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-sm transition text-left ${textPrefs.fontFamily === f.id ? 'bg-[var(--highlight)] text-white' : 'hover:bg-black/5 dark:hover:bg-white/10'}`}
+                                                            style={{ fontFamily: f.id === 'Inter' ? 'Inter, sans-serif' : `"${f.id}", Georgia, serif` }}>
+                                                            {f.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                                <p className="text-[10px] font-black uppercase opacity-50 tracking-widest mb-1">Interlineado</p>
+                                                <div className="flex items-center gap-2">
+                                                    <input type="range" min="1.2" max="2.2" step="0.1" value={textPrefs.lineHeight}
+                                                        onChange={e => setTextPrefs(p => ({ ...p, lineHeight: parseFloat(e.target.value) }))}
+                                                        className="flex-1 accent-[var(--highlight)]" aria-label="Interlineado" />
+                                                    <span className="text-xs font-black opacity-70 min-w-[28px] text-right">{Number(textPrefs.lineHeight).toFixed(1)}</span>
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                </>
+                            )}
                             <div className="w-px h-5 bg-white/20 mx-0.5"></div>
                             <button onClick={prevPage} disabled={currentPage <= 1}
                                 className="p-1.5 hover:bg-white/15 rounded-xl transition disabled:opacity-30"><Icons.ChevronLeft /></button>
@@ -1126,7 +1397,7 @@ const PdfReader = ({
                                 </button>
                             )}
                             {/* Presets de filtro visual (normal / oscuro / sepia / alto contraste) */}
-                            <div className="relative" onClick={e => e.stopPropagation()}>
+                            {!textMode && <div className="relative" onClick={e => e.stopPropagation()}>
                                 <button onClick={() => setShowFilterMenu(p => !p)}
                                     className={`p-1.5 rounded-xl transition text-sm leading-none ${pdfFilterPreset !== 'normal' ? 'bg-white/25' : 'hover:bg-white/15'}`}
                                     title="Tema visual de la página">
@@ -1145,7 +1416,7 @@ const PdfReader = ({
                                         </div>
                                     </div>
                                 )}
-                            </div>
+                            </div>}
                             {/* Search */}
                             <button onClick={() => setShowSearch(p => !p)}
                                 className={`p-1.5 rounded-xl transition ${showSearch ? 'bg-white/25' : 'hover:bg-white/15'}`}
@@ -1265,11 +1536,11 @@ const PdfReader = ({
                                     )}
                                 </div>
                             )}
-                            <button onClick={() => setDualPage(p => !p)}
+                            {!textMode && <button onClick={() => setDualPage(p => !p)}
                                 className={`p-1.5 rounded-xl transition hidden sm:flex items-center gap-1 text-xs font-black ${dualPage ? 'bg-white/25' : 'hover:bg-white/15'}`}
                                 title="Doble página">
                                 ⊟⊟
-                            </button>
+                            </button>}
                             <button onClick={onOpenSettings} className="p-1.5 hover:bg-white/15 rounded-xl transition hidden sm:block" title={t.settings}>
                                 <Icons.Settings />
                             </button>
@@ -1278,6 +1549,28 @@ const PdfReader = ({
                 </div>
             )}
 
+            {pdfNotice && (
+                <div role="status" className="absolute left-1/2 -translate-x-1/2 top-28 z-50 px-4 py-2 rounded-full text-xs font-bold text-white shadow-lg"
+                    style={{ background: 'rgba(15,23,42,0.88)' }}>{pdfNotice}</div>
+            )}
+
+            {/* ── MODO TEXTO (M2) ── */}
+            {textMode && !isLoading && textFuente ? (
+                <PdfTextView
+                    pdf={pdfRef.current}
+                    fuente={textFuente}
+                    page={currentPage}
+                    onPage={(n) => setCurrentPage(n)}
+                    prefs={textPrefs}
+                    bgColor={bgColor}
+                    ocrPage={ocrPage}
+                    noText={noText}
+                    viewRef={textViewRef}
+                />
+            ) : textMode ? (
+                <div className="flex-1 flex items-center justify-center" style={{ backgroundColor: bgColor }}><div className="loader" /></div>
+            ) : (
+            <>
             {/* ── CANVAS + TEXT LAYER ── */}
             <div ref={containerRef} className="flex-1 overflow-auto flex items-start justify-center p-4"
                 style={{ backgroundColor: bgColor }}
@@ -1288,34 +1581,34 @@ const PdfReader = ({
                     <div className="flex items-center justify-center h-full w-full"><div className="loader" /></div>
                 ) : dualPage ? (
                     <div ref={pageWrapRef} className="flex gap-3 items-start">
-                        <div ref={pageWrap1Ref} style={{ position: 'relative', display: 'inline-block', lineHeight: 0 }}>
+                        {framePage('a', pageWrap1Ref, <>
                             <canvas ref={canvasRef} className="shadow-2xl" style={{ maxWidth: '100%', display: 'block', borderRadius: '2px', filter: canvasFilter }} />
                             <HighlightLayer pageNum={currentPage} bookmarks={bookData.bookmarks} />
                             <TtsHighlightLayer rect={ttsHighlightRect?.pageNum === currentPage ? ttsHighlightRect : null} />
                             <div ref={textLayerRef} className="pdf-text-layer"
                                 style={{ position: 'absolute', top: 0, left: 0, pointerEvents: 'auto', overflow: 'hidden', opacity: 1, lineHeight: 1 }}
                                 onMouseUp={(e) => handleTextMouseUp(e, currentPage, pageWrap1Ref.current)} />
-                        </div>
+                        </>)}
                         {currentPage + 1 <= totalPages && (
-                            <div ref={pageWrap2Ref} style={{ position: 'relative', display: 'inline-block', lineHeight: 0 }}>
+                            framePage('b', pageWrap2Ref, <>
                                 <canvas ref={canvasRef2} className="shadow-2xl" style={{ maxWidth: '100%', display: 'block', borderRadius: '2px', filter: canvasFilter }} />
                                 <HighlightLayer pageNum={currentPage + 1} bookmarks={bookData.bookmarks} />
                                 <TtsHighlightLayer rect={ttsHighlightRect?.pageNum === currentPage + 1 ? ttsHighlightRect : null} />
                                 <div ref={textLayerRef2} className="pdf-text-layer"
                                     style={{ position: 'absolute', top: 0, left: 0, pointerEvents: 'auto', overflow: 'hidden', opacity: 1, lineHeight: 1 }}
                                     onMouseUp={(e) => handleTextMouseUp(e, currentPage + 1, pageWrap2Ref.current)} />
-                            </div>
+                            </>)
                         )}
                     </div>
                 ) : (
-                    <div ref={pageWrapRef} style={{ position: 'relative', display: 'inline-block', lineHeight: 0 }}>
+                    framePage('a', pageWrapRef, <>
                         <canvas ref={canvasRef} className="shadow-2xl" style={{ maxWidth: '100%', display: 'block', borderRadius: '2px', filter: canvasFilter }} />
                         <HighlightLayer pageNum={currentPage} bookmarks={bookData.bookmarks} />
                         <TtsHighlightLayer rect={ttsHighlightRect?.pageNum === currentPage ? ttsHighlightRect : null} />
                         <div ref={textLayerRef} className="pdf-text-layer"
                             style={{ position: 'absolute', top: 0, left: 0, pointerEvents: 'auto', overflow: 'hidden', opacity: 1, lineHeight: 1 }}
                             onMouseUp={(e) => handleTextMouseUp(e, currentPage, pageWrapRef.current)} />
-                    </div>
+                    </>)
                 )}
 
                 {!isLoading && (
@@ -1329,6 +1622,8 @@ const PdfReader = ({
                     </>
                 )}
             </div>
+            </>
+            )}
 
             {/* ── SEARCH PANEL ── */}
             {showNoteModal && (

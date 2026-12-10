@@ -94,6 +94,7 @@ export const findDuplicateBookGroups = (books = []) => {
 export const getBookType = (file, fallbackType = 'epub') => {
     const fileName = file?.name || '';
     if (/\.pdf$/i.test(fileName)) return 'pdf';
+    if (/\.cbz$/i.test(fileName)) return 'comic';
     return fallbackType;
 };
 
@@ -105,6 +106,9 @@ export const toStoredBookRecord = (book, overrides = {}, options = {}) => {
     const record = {
         id: snapshot.id,
         sourcePath: snapshot.sourcePath || snapshot.file?.sourcePath || null,
+        storage: snapshot.storage === 'disk' ? 'disk' : null,
+        missing: snapshot.storage === 'disk' && !!snapshot.missing,
+        fileSize: snapshot.storage === 'disk' && Number(snapshot.fileSize) > 0 ? Number(snapshot.fileSize) : null,
         type: snapshot.type || getBookType(snapshot.file, 'epub'),
         originalTitle: snapshot.originalTitle || snapshot.name || 'Libro sin titulo',
         originalAuthor: snapshot.originalAuthor || snapshot.author || UNKNOWN_AUTHOR_FALLBACK,
@@ -165,6 +169,9 @@ export const hydrateStoredBook = (stored) => {
         seriesIndex: stored.seriesIndex || 0,
         file,
         sourcePath: stored.sourcePath || file?.sourcePath || null,
+        storage: stored.storage === 'disk' ? 'disk' : null,
+        missing: stored.storage === 'disk' && !!stored.missing,
+        fileSize: stored.storage === 'disk' && Number(stored.fileSize) > 0 ? Number(stored.fileSize) : null,
         type: stored.type || getBookType(file, 'epub'),
         url: null,
         coverUrl: stored.customCover || stored.coverBase64 || null,

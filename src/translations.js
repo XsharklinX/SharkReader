@@ -60,7 +60,7 @@ export const translations = {
         createProfile: 'Crea tu Perfil',
         createProfileDesc: 'Guarda tu progreso.',
         startReading: 'Comenzar a Leer',
-        fileNote: '1. Elige .epub o .pdf. 2. En "Carpeta", Windows oculta los archivos pero la app los encontrará.',
+        fileNote: '1. Elige tu libro (EPUB, PDF, MOBI, FB2, Word, TXT o cómic). 2. En "Carpeta", Windows oculta los archivos pero la app los encontrará.',
         confirmDelete: '¿Eliminar este libro de tu biblioteca?',
     },
     en: {

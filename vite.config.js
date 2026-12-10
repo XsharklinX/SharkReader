@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -5,9 +6,9 @@ import react from '@vitejs/plugin-react';
 // En dev no se aplica para no romper el HMR de Vite (necesita inline/eval/ws).
 const CSP = [
     "default-src 'self'",
-    "script-src 'self'",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' data: https://fonts.gstatic.com",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "style-src 'self' 'unsafe-inline' blob: https://fonts.googleapis.com",
+    "font-src 'self' data: blob: https://fonts.gstatic.com https://cdn.jsdelivr.net https://fonts.cdnfonts.com",
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' data: blob:",
     "connect-src 'self' data: blob: https: http:",
@@ -51,7 +52,8 @@ export default defineConfig({
     },
     // epub.js uses some node globals
     define: {
-        global: 'globalThis'
+        global: 'globalThis',
+        __APP_VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version),
     },
     optimizeDeps: {
         include: ['react', 'react-dom']

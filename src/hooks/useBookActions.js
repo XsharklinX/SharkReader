@@ -1,9 +1,11 @@
 import { useCallback, startTransition } from 'react';
 import { updateBookInList } from '../bookModel';
 import { deleteBookFromDB } from '../db';
+import { ignoreLinkedPaths, isLinkedBook } from '../linkedLibrary';
 import { sounds } from '../sounds';
 import { getHighlightLabels } from '../highlightLabels';
 import { normalizeAnnotationKind, buildAnnotationEntries, groupAnnotationsByBook, buildAnnotationExportContent, buildAnnotationExportFileName, HIGHLIGHT_COLOR_LABELS } from '../annotationExport';
+import { localDateKey } from '../localDate';
 
 export function useBookActions({
     books,
@@ -72,6 +74,8 @@ export function useBookActions({
         if (!window.confirm(t.confirmDelete)) return;
         const book = booksById.get(bookId);
         if (book?.url) URL.revokeObjectURL(book.url);
+        // Un libro de la carpeta del disco que quitas no vuelve al mirarla otra vez.
+        if (isLinkedBook(book)) ignoreLinkedPaths([book.sourcePath]);
         const tabToClose = tabs.find(tb => tb.bookId === bookId);
         if (tabToClose) closeTab(tabToClose.id);
         setBooks(prev => prev.filter(b => b.id !== bookId));
@@ -164,7 +168,7 @@ export function useBookActions({
                     {
                         cfi,
                         note,
-                        date: new Date().toISOString().slice(0, 10),
+                        date: localDateKey(),
                         color: options.color || null,
                         kind: options.kind || null,
                     },
@@ -172,6 +176,30 @@ export function useBookActions({
                 metadataUpdatedAt: now,
                 updatedAt: now,
             };
+        }));
+    }, [setBooks]);
+
+    // S1 — Editar una anotación desde el Cuaderno: la nota propia de un subrayado
+    // (`comment`) o el texto de una nota. Se localiza por cfi + note original.
+    const updateAnnotation = useCallback((bookId, cfi, rawNote, patch = {}) => {
+        const now = Date.now();
+        setBooks(prev => prev.map(b => {
+            if (b.id !== bookId) return b;
+            let changed = false;
+            const bookmarks = (b.bookmarks || []).map(bookmark => {
+                if (changed || bookmark.cfi !== cfi || (bookmark.note || '') !== (rawNote || '')) return bookmark;
+                changed = true;
+                const next = { ...bookmark };
+                if ('comment' in patch) {
+                    const comment = String(patch.comment || '').trim();
+                    if (comment) { next.comment = comment; next.commentUpdatedAt = now; }
+                    else { delete next.comment; next.commentUpdatedAt = now; }
+                }
+                if ('note' in patch && typeof patch.note === 'string') next.note = patch.note;
+                return next;
+            });
+            if (!changed) return b;
+            return { ...b, bookmarks, annotationsUpdatedAt: now, metadataUpdatedAt: now, updatedAt: now };
         }));
     }, [setBooks]);
 
@@ -229,6 +257,7 @@ export function useBookActions({
         deleteBook,
         updateBookLocation,
         toggleBookmarkInApp,
+        updateAnnotation,
         saveWordToVocab,
         getAnnotationEntries,
         exportAnnotations,

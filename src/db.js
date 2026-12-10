@@ -96,6 +96,8 @@ const stripFileFromBookRecord = (record = {}) => {
 
 const buildFileStoreRecord = (record = {}) => {
     if (!record?.id || !record.file) return null;
+    // Libros enlazados (F7): el archivo vive en el disco; aquí solo va el registro.
+    if (record.storage === 'disk') return null;
     return {
         id: record.id,
         file: record.file,
@@ -142,6 +144,7 @@ const countStore = async (db, storeName) => {
 const inferBookType = (record) => {
     const fileName = record?.file?.name || '';
     if (/\.pdf$/i.test(fileName)) return 'pdf';
+    if (/\.cbz$/i.test(fileName)) return 'comic';
     return 'epub';
 };
 
@@ -412,6 +415,19 @@ export const saveFileToDB = async (id, file, coverBase64, originalTitle, origina
 };
 
 export const deleteFileFromDB = deleteBookFromDB;
+
+// Solo el archivo guardado del libro (el registro se queda): para pasar un libro a la carpeta del disco.
+export const dropStoredBookFile = async (id) => {
+    try {
+        const db = await initDB();
+        if (!db.objectStoreNames.contains(FILES_STORE)) return true;
+        await deleteFromStore(db, FILES_STORE, id);
+        return true;
+    } catch (err) {
+        console.error('[SharkReader] dropStoredBookFile failed:', err);
+        return false;
+    }
+};
 
 export const loadFilesFromDB = async () => {
     try {

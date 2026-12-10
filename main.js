@@ -10,6 +10,9 @@ const { promisify } = require('util');
 const execAsync = promisify(exec);
 const JSZip = require('jszip');
 const { autoUpdater } = require('electron-updater');
+const { createLanSync } = require('./lanSync');
+const { createWindowsOcr } = require('./ocrWindows');
+const libraryFolder = require('./libraryFolder');
 
 // ── Perf flags (set before app.ready) ────────────────────────────────────────
 // Enable GPU rasterization for smoother UI compositing
@@ -128,7 +131,8 @@ ipcMain.handle('renderer-ready', async () => {
 });
 
 // Seleccionar carpeta de sincronización
-const BOOK_EXTENSIONS = new Set(['.epub', '.pdf']);
+// B3: también MOBI, AZW3, FB2, TXT, Markdown, Word y cómics; el lector los convierte al importar.
+const BOOK_EXTENSIONS = new Set(['.epub', '.pdf', '.mobi', '.azw3', '.azw', '.prc', '.fb2', '.txt', '.md', '.markdown', '.docx', '.cbz', '.cbr']);
 
 function isBookPath(filePath) {
     return BOOK_EXTENSIONS.has(path.extname(filePath).toLowerCase());
@@ -253,9 +257,18 @@ async function fetchBuffer(url, { maxBytes, timeoutMs = EXTERNAL_FETCH_TIMEOUT_M
 function detectBookExtFromBuffer(buffer, contentType = '', sourceUrl = '') {
     const header = buffer.subarray(0, 160).toString('latin1');
     if (header.startsWith('%PDF')) return '.pdf';
+    // Una página web (p. ej. la de iniciar sesión) no es un libro, diga lo que diga el enlace.
+    if (/^\s*<(!doctype html|html)\b/i.test(header)) return null;
+    let extFromUrl = '';
+    try { extFromUrl = path.extname(new URL(sourceUrl).pathname).toLowerCase(); } catch (_) { extFromUrl = ''; }
+    // Un .cbz o un .docx también empiezan por PK: manda la extensión del enlace,
+    // pero solo si el contenido es lo que dice ser.
+    if (BOOK_EXTENSIONS.has(extFromUrl)) {
+        if (['.epub', '.cbz', '.docx'].includes(extFromUrl) && !header.startsWith('PK')) return null;
+        if (extFromUrl === '.pdf') return null; // sería %PDF, mirado arriba
+        return extFromUrl;
+    }
     if (header.startsWith('PK')) return '.epub';
-    const extFromUrl = path.extname(new URL(sourceUrl).pathname).toLowerCase();
-    if (BOOK_EXTENSIONS.has(extFromUrl)) return extFromUrl;
     if (/pdf/i.test(contentType)) return '.pdf';
     if (/epub|zip/i.test(contentType)) return '.epub';
     return null;
@@ -722,7 +735,7 @@ ipcMain.handle('pick-book-files', async () => {
     if (!mainWindow) return [];
     const result = await dialog.showOpenDialog(mainWindow, {
         properties: ['openFile', 'multiSelections'],
-        filters: [{ name: 'Libros', extensions: ['epub', 'pdf'] }],
+        filters: [{ name: 'Libros', extensions: ['epub', 'pdf', 'mobi', 'azw3', 'azw', 'prc', 'fb2', 'txt', 'md', 'docx', 'cbz', 'cbr'] }],
         title: 'Añadir libros'
     });
     if (result.canceled) return [];
@@ -861,7 +874,7 @@ ipcMain.handle('download-external-book', async (_e, downloadUrl, fallbackName = 
         const parsed = new URL(finalUrl);
         const ext = detectBookExtFromBuffer(buffer, contentType, finalUrl);
         if (!ext) {
-            return { ok: false, msg: 'La descarga no parece ser un EPUB o PDF valido.' };
+            return { ok: false, msg: 'La descarga no es un libro: puede que el enlace lleve a una página web (por ejemplo, la de iniciar sesión).' };
         }
         const safeBase = String(fallbackName || path.basename(parsed.pathname) || 'book')
             .replace(/\.[^/.]+$/, '')
@@ -1119,19 +1132,50 @@ ipcMain.handle('fetch-openlibrary', async (_e, { title, author }) => {
 });
 
 // ── Auto-updater (electron-updater + GitHub releases) ─────────────────────────
-function sendUpdateStatus(status, info) {
-    notifyRenderer('update-status', { status, info: info || null });
+// La versión portable no se puede instalar sola: se avisa y se abre la página de descarga.
+const isPortableBuild = !!process.env.PORTABLE_EXECUTABLE_DIR;
+const UPDATE_PAGE_URL = 'https://github.com/XsharklinX/SharkReader/releases/latest';
+let lastUpdateStatus = { status: 'idle', info: null, portable: isPortableBuild, checkedAt: null };
+let pendingUpdateVersion = null;
+
+// Notas de la versión de GitHub (HTML o lista) en texto corto.
+function plainReleaseNotes(notes) {
+    const raw = Array.isArray(notes) ? notes.map(n => n?.note || '').join('\n') : String(notes || '');
+    return raw.replace(/<\/(p|li|h\d)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
+        .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+        .replace(/\n{3,}/g, '\n\n').trim().slice(0, 600);
 }
 
-autoUpdater.autoDownload = true;
-autoUpdater.autoInstallOnAppQuit = true;
+function sendUpdateStatus(status, info) {
+    const nextInfo = { ...(info || {}) };
+    if (pendingUpdateVersion && !nextInfo.version && (status === 'downloading' || status === 'downloaded')) nextInfo.version = pendingUpdateVersion;
+    lastUpdateStatus = {
+        status,
+        info: nextInfo,
+        portable: isPortableBuild,
+        checkedAt: status === 'checking' ? lastUpdateStatus.checkedAt : Date.now(),
+    };
+    notifyRenderer('update-status', lastUpdateStatus);
+}
+
+autoUpdater.autoDownload = !isPortableBuild;
+autoUpdater.autoInstallOnAppQuit = !isPortableBuild;
 
 autoUpdater.on('checking-for-update', () => sendUpdateStatus('checking'));
-autoUpdater.on('update-available', (info) => sendUpdateStatus('available', { version: info?.version }));
+autoUpdater.on('update-available', (info) => {
+    pendingUpdateVersion = info?.version || null;
+    sendUpdateStatus(isPortableBuild ? 'available' : 'downloading', { version: info?.version, notes: plainReleaseNotes(info?.releaseNotes), percent: 0 });
+});
 autoUpdater.on('update-not-available', () => sendUpdateStatus('not-available'));
-autoUpdater.on('download-progress', (p) => sendUpdateStatus('downloading', { percent: p?.percent }));
-autoUpdater.on('update-downloaded', (info) => sendUpdateStatus('downloaded', { version: info?.version }));
+autoUpdater.on('download-progress', (p) => sendUpdateStatus('downloading', { percent: p?.percent, notes: lastUpdateStatus.info?.notes }));
+autoUpdater.on('update-downloaded', (info) => sendUpdateStatus('downloaded', { version: info?.version, notes: plainReleaseNotes(info?.releaseNotes) || lastUpdateStatus.info?.notes }));
 autoUpdater.on('error', (err) => sendUpdateStatus('error', { message: String(err?.message || err) }));
+
+ipcMain.handle('update-get-status', () => lastUpdateStatus);
+ipcMain.handle('update-open-page', () => {
+    require('electron').shell.openExternal(UPDATE_PAGE_URL).catch(() => {});
+    return true;
+});
 
 ipcMain.handle('check-for-updates', async () => {
     if (isDev) { sendUpdateStatus('not-available'); return { ok: false, dev: true }; }
@@ -1145,7 +1189,8 @@ ipcMain.handle('check-for-updates', async () => {
 });
 
 ipcMain.handle('quit-and-install-update', () => {
-    try { autoUpdater.quitAndInstall(); return { ok: true }; }
+    if (isPortableBuild || lastUpdateStatus.status !== 'downloaded') return { ok: false };
+    try { autoUpdater.quitAndInstall(true, true); return { ok: true }; }
     catch (err) { return { ok: false, msg: String(err?.message || err) }; }
 });
 
@@ -1177,6 +1222,54 @@ ipcMain.handle('tts-synthesize', async (_e, payload) => {
         edgeTts = null;
         edgeTtsVoice = null;
         return null;
+    }
+});
+
+// ── Biblioteca en una carpeta del disco (ver libraryFolder.js) ───────────────
+ipcMain.handle('library-pick-folder', async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'], title: 'Carpeta de tu biblioteca' });
+    return result.canceled ? null : (result.filePaths[0] || null);
+});
+ipcMain.handle('library-find-calibre', () => libraryFolder.findCalibreLibrary());
+ipcMain.handle('library-scan', async (_e, root) => {
+    try { return { ok: true, ...(await libraryFolder.scanLibrary(root)) }; }
+    catch (err) { return { ok: false, code: err?.code || 'UNREADABLE', msg: String(err?.message || err) }; }
+});
+ipcMain.handle('library-details', async (_e, root, entries) => {
+    const inside = (Array.isArray(entries) ? entries : []).filter((e) => e?.path && libraryFolder.isInside(root, e.path)
+        && (!e.calibreDir || libraryFolder.isInside(root, e.calibreDir)));
+    return libraryFolder.bookDetails(inside, { extractEpubMeta });
+});
+ipcMain.handle('library-read', async (_e, filePath) => {
+    try { return { ok: true, data: await libraryFolder.readLinkedFile(filePath) }; }
+    catch (err) { return { ok: false, code: err?.code || 'UNREADABLE' }; }
+});
+ipcMain.handle('library-add', async (_e, root, name, bytes) => {
+    try { return { ok: true, path: await libraryFolder.addToLibrary(root, name, bytes) }; }
+    catch (err) { return { ok: false, code: err?.code || 'UNWRITABLE', msg: String(err?.message || err) }; }
+});
+ipcMain.handle('library-show-file', (_e, filePath) => {
+    try {
+        if (filePath && libraryFolder.LINKABLE.has(path.extname(filePath).toLowerCase())) require('electron').shell.showItemInFolder(filePath);
+        return true;
+    } catch { return false; }
+});
+
+// ── CBR → CBZ (ver cbrMain.js: en la ventana no se puede por la CSP) ─────────
+ipcMain.handle('comic-cbr-to-cbz', async (_e, bytes) => {
+    try { return { ok: true, data: await require('./cbrMain').cbrToCbzBuffer(bytes) }; }
+    catch (err) { return { ok: false, msg: String(err?.message || err) }; }
+});
+
+// ── OCR de PDF escaneados (ver ocrWindows.js) ───────────────────────────────
+let windowsOcr = null;
+ipcMain.handle('pdf-ocr-page', async (_e, payload) => {
+    try {
+        if (!windowsOcr) windowsOcr = createWindowsOcr({ cacheRoot: path.join(app.getPath('userData'), 'ocr-cache') });
+        return await windowsOcr.reconocer(payload);
+    } catch (err) {
+        return { error: 'failed' };
     }
 });
 
@@ -1222,12 +1315,36 @@ ipcMain.on('update-tray-info', (_e, payload) => {
     if (tray) tray.setContextMenu(buildTrayMenu());
 });
 
+// ── El móvil en la red de casa ───────────────────────────────────────────────
+// Ver `lanSync.js`. Se crea al arrancar para leer si quedó encendido, y la
+// ventana es quien contesta lo que el móvil pide.
+let lanSync = null;
+
+ipcMain.handle('lan-sync-info', () => lanSync?.info() || { activo: false });
+ipcMain.handle('lan-sync-set', (_e, activo) => lanSync?.activar(activo));
+ipcMain.handle('lan-sync-new-key', () => lanSync?.nuevaClave());
+ipcMain.handle('lan-sync-respond', (_e, id, resultado) => { lanSync?.respuesta(id, resultado); });
+
 app.whenReady().then(() => {
     createWindow();
     createTray();
+    lanSync = createLanSync({
+        carpetaDatos: app.getPath('userData'),
+        enviarAVentana: (canal, datos) => {
+            if (!rendererIsReady || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return false;
+            mainWindow.webContents.send(canal, datos);
+            return true;
+        },
+    });
+    lanSync.iniciarSiToca().catch(() => {});
     // Comprobación silenciosa al arrancar (solo en producción, no bloquea el inicio)
     if (!isDev) {
         setTimeout(() => { autoUpdater.checkForUpdates().catch(() => {}); }, 4000);
+        // Y cada 6 horas, para quien deja la app abierta días.
+        setInterval(() => {
+            if (lastUpdateStatus.status === 'downloading' || lastUpdateStatus.status === 'downloaded') return;
+            autoUpdater.checkForUpdates().catch(() => {});
+        }, 6 * 60 * 60 * 1000);
     }
 });
 

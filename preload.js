@@ -51,13 +51,33 @@ contextBridge.exposeInMainWorld('electronAPI', {
     offFolderImportDone: unsubscribe,
     // ── TTS neuronal ──
     synthesizeNeuralTts: (payload) => ipcRenderer.invoke('tts-synthesize', payload),
+    // ── Biblioteca en una carpeta del disco ──
+    libraryPickFolder: () => ipcRenderer.invoke('library-pick-folder'),
+    libraryFindCalibre: () => ipcRenderer.invoke('library-find-calibre'),
+    libraryScan: (root) => ipcRenderer.invoke('library-scan', root),
+    libraryDetails: (root, entries) => ipcRenderer.invoke('library-details', root, entries),
+    libraryRead: (filePath) => ipcRenderer.invoke('library-read', filePath),
+    libraryAdd: (root, name, bytes) => ipcRenderer.invoke('library-add', root, name, bytes),
+    libraryShowFile: (filePath) => ipcRenderer.invoke('library-show-file', filePath),
+    cbrToCbz: (bytes) => ipcRenderer.invoke('comic-cbr-to-cbz', bytes),
+    // ── OCR de páginas escaneadas (OCR de Windows) ──
+    ocrPdfPage: (payload) => ipcRenderer.invoke('pdf-ocr-page', payload),
     // ── System tray ──
     updateTrayInfo: (payload) => ipcRenderer.send('update-tray-info', payload),
     onTrayContinueReading: (handler) => subscribe('tray-continue-reading', handler, () => undefined),
     offTrayContinueReading: unsubscribe,
+    // ── El móvil en la red de casa (ver lanSync.js) ──
+    lanSyncInfo: () => ipcRenderer.invoke('lan-sync-info'),
+    lanSyncSet: (activo) => ipcRenderer.invoke('lan-sync-set', activo),
+    lanSyncNewKey: () => ipcRenderer.invoke('lan-sync-new-key'),
+    lanSyncRespond: (id, resultado) => ipcRenderer.invoke('lan-sync-respond', id, resultado),
+    onLanSyncRequest: (handler) => subscribe('lan-sync-request', handler),
+    offLanSyncRequest: unsubscribe,
     // ── Auto-updater ──
     checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
     quitAndInstallUpdate: () => ipcRenderer.invoke('quit-and-install-update'),
     onUpdateStatus: (handler) => subscribe('update-status', handler),
+    getUpdateStatus: () => ipcRenderer.invoke('update-get-status'),
+    openUpdatePage: () => ipcRenderer.invoke('update-open-page'),
     offUpdateStatus: unsubscribe,
 });

@@ -21,6 +21,9 @@ const normalizeBookmarks = (value) => {
         date: toText(bookmark.date, '', 64),
         color: bookmark.color == null ? null : toText(bookmark.color, '', 64),
         kind: bookmark.kind == null ? null : toText(bookmark.kind, '', 64),
+        // S1 — nota propia sobre un subrayado (el Cuaderno). Solo si existe, para no ensuciar copias viejas.
+        ...(bookmark.comment ? { comment: toText(bookmark.comment, '', 20000) } : {}),
+        ...(bookmark.commentUpdatedAt != null && Number.isFinite(Number(bookmark.commentUpdatedAt)) ? { commentUpdatedAt: Number(bookmark.commentUpdatedAt) } : {}),
     })).filter(bookmark => bookmark.cfi || bookmark.note);
 };
 
@@ -28,10 +31,12 @@ const normalizeBook = (book) => {
     if (!isRecord(book)) return null;
     const id = toText(book.id, '', 256).trim();
     if (!id) return null;
-    const type = ['epub', 'pdf', 'mobi'].includes(book.type) ? book.type : 'epub';
+    const type = ['epub', 'pdf', 'mobi', 'comic'].includes(book.type) ? book.type : 'epub';
     return {
         id,
         sourcePath: book.sourcePath == null ? null : toText(book.sourcePath, '', 4000),
+        storage: book.storage === 'disk' ? 'disk' : null,
+        missing: book.storage === 'disk' && Boolean(book.missing),
         type,
         originalTitle: toText(book.originalTitle || book.name, 'Libro sin titulo', 2000),
         originalAuthor: toText(book.originalAuthor || book.author, 'Autor desconocido', 2000),

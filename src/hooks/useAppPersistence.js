@@ -21,6 +21,11 @@ const buildBookSignature = (record) => JSON.stringify({
     customAuthor: record.customAuthor || '',
     customCover: record.customCover || null,
     readerPreferences: record.readerPreferences || null,
+    // Biblioteca en una carpeta: un libro movido, una carpeta nueva o «No está».
+    storage: record.storage || null,
+    sourcePath: record.sourcePath || null,
+    missing: !!record.missing,
+    fileSize: record.fileSize || null,
 });
 
 export function useAppPersistence(state) {

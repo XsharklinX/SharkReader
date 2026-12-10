@@ -10,6 +10,16 @@ import { NEURAL_VOICES } from './ttsVoices';
 import { useReaderSearchTask } from './hooks/useReaderSearchTask';
 import ReaderSearchExcerpt from './ReaderSearchExcerpt';
 import { addDiagnosticEntry } from './diagnostics';
+import { friendlyTocLabel } from './tocLabels';
+import { isNoteRefAnchor, extractNoteText, resolveHref } from './footnotes';
+import { ttsBridge } from './ttsBridge';
+import { localDateKey } from './localDate';
+
+// Posición en el spine de un CFI («epubcfi(/6/14!…)» → 6). -1 si no se puede leer.
+function spineIndexFromCfi(cfi) {
+    const m = /^epubcfi\(\/6\/(\d+)/.exec(String(cfi || ''));
+    return m ? Number(m[1]) / 2 - 1 : -1;
+}
 
 function buildSharkCss({ fontFamily, fontSize, lineHeight, pageMargins, customBg, customText, textJustify, firstLineIndent, letterSpacing, hyphenation, paragraphSpacing, theme }) {
     const fontStack =
@@ -50,6 +60,9 @@ function buildSharkCss({ fontFamily, fontSize, lineHeight, pageMargins, customBg
             `div,section,aside,article,blockquote,figure,table,thead,tbody,tr,td,th,header,footer,nav,main,dl,dt,dd,form,fieldset,caption,label { background-color:transparent !important; border-color:rgba(255,255,255,0.1) !important; }`,
             `p,span,li,cite,q,figcaption,small,h1,h2,h3,h4,h5,h6,strong,b,em,i,u,s,sub,sup { color:#cbd5e1 !important; }`,
             `a { color:#93c5fd !important; }`,
+            // Portadas y viñetas «tinta negra sobre transparente» (Standard Ebooks y
+            // otros): sin esto, en tema oscuro quedan negro sobre fondo oscuro.
+            `img[class*="black-on-transparent"],image[class*="black-on-transparent"],svg[class*="black-on-transparent"] { filter:invert(1) !important; }`,
         );
     } else if (theme === 'sepia') {
         lines.push(
@@ -83,7 +96,7 @@ function formatRemainingText(minutes, lang) {
     return `${mins}min para terminar`;
 }
 
-const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout, updateLocationAndProgress, toggleBookmark, isFullscreen, focusMode, pageTransition, smartTocAddon, dyslexiaAddon, dyslexiaModeActive, onToggleDyslexiaMode, onClose, onOpenSettings, onStatsUpdate, onOpenBookInfo, onSaveWord, tabs, activeTabId, allBooks, onSwitchTab, onCloseTab, onGoToLibrary, onToggleSpread, onPersistReaderPreferences }) => {
+const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout, updateLocationAndProgress, toggleBookmark, isFullscreen, focusMode, pageTransition, smartTocAddon, dyslexiaAddon, dyslexiaModeActive, onToggleDyslexiaMode, onClose, onOpenSettings, onStatsUpdate, onOpenBookInfo, onSaveWord, tabs, activeTabId, allBooks, onSwitchTab, onCloseTab, onGoToLibrary, onToggleSpread, onPersistReaderPreferences, isBackground = false }) => {
         const viewerRef = useRef(null);
         const renditionRef = useRef(null);
         const bookRef = useRef(null);
@@ -174,6 +187,7 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
         const [totalSections, setTotalSections] = useState(0);
 
         const [toc, setToc] = useState([]);
+        const [sectionSizes, setSectionSizes] = useState({}); // spine index → nº de locations (~1024 letras)
         const [copiedAnnotations, setCopiedAnnotations] = useState(false);
         const [annotationSearch, setAnnotationSearch] = useState('');
         const [annotationKindFilter, setAnnotationKindFilter] = useState('all');
@@ -184,6 +198,58 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
         const [showBrightness, setShowBrightness] = useState(false);
         const [brightness, setBrightness] = useState(100);
         const [dictionaryPopup, setDictionaryPopup] = useState(null);
+        // L5 — burbuja de nota al pie: { marker, text, href, x, y } | { loading: true, … }
+        const [footnote, setFootnote] = useState(null);
+        const openFootnoteRef = useRef(null);
+        openFootnoteRef.current = async (anchor, contents) => {
+            const book = bookRef.current;
+            if (!book) return;
+            const rawHref = anchor.getAttribute('href') || '';
+            const hashAt = rawHref.indexOf('#');
+            const path = rawHref.slice(0, hashAt);
+            const fragment = decodeURIComponent(rawHref.slice(hashAt + 1));
+            const section = book.spine.get(contents.sectionIndex);
+            const targetHref = path ? resolveHref(section?.href || '', path) : (section?.href || '');
+            const marker = (anchor.textContent || '').trim();
+            // Posición: rectángulo del enlace dentro del iframe + posición del iframe.
+            let x = 40, y = 40;
+            try {
+                const aRect = anchor.getBoundingClientRect();
+                const frame = contents.window?.frameElement?.getBoundingClientRect();
+                const wrap = viewerWrapRef.current?.getBoundingClientRect();
+                if (frame && wrap) {
+                    x = frame.left + aRect.left - wrap.left;
+                    y = frame.top + aRect.bottom - wrap.top + 8;
+                    const maxX = wrap.width - 360;
+                    x = Math.max(12, Math.min(x - 24, maxX));
+                    if (y > wrap.height - 220) y = Math.max(12, frame.top + aRect.top - wrap.top - 210);
+                }
+            } catch (_) {}
+            const goHref = `${targetHref}#${fragment}`;
+            setDictionaryPopup(null);
+            setQuotePrompt(null);
+            setFootnote({ loading: true, marker, href: goHref, x, y });
+            let text = null;
+            try {
+                let doc = null;
+                if (!path || targetHref === section?.href) doc = contents.document;
+                else {
+                    const target = book.spine.get(targetHref);
+                    if (target) doc = await book.load(target.url);
+                }
+                text = extractNoteText(doc, fragment, marker);
+            } catch (err) {
+                console.warn('[SharkReader] nota al pie:', err);
+            }
+            setFootnote(prev => (prev && prev.href === goHref) ? { marker, text, href: goHref, x, y } : prev);
+        };
+        const goToFootnote = useCallback(() => {
+            const href = footnote?.href;
+            setFootnote(null);
+            if (!href || !renditionRef.current) return;
+            pushHistory();
+            renditionRef.current.display(href).catch(() => {});
+        }, [footnote]); // eslint-disable-line react-hooks/exhaustive-deps
         const dictCacheRef = useRef({});
         const stylesRef = useRef({ fontFamily: 'Inter', fontSize: 110, lineHeight: 1.6, pageMargins: 20, customBg: '', customText: '', textJustify: false, firstLineIndent: false, letterSpacing: 0, hyphenation: false, paragraphSpacing: 0, theme: 'dark' });
 
@@ -313,6 +379,48 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
 
         const flatToc = useMemo(() => flattenTocItems(toc), [flattenTocItems, toc]);
 
+        // L4 — por cada entrada del índice: su sección, si ya se leyó, cuánto dura
+        // a tu ritmo y cuántos subrayados/notas tiene. Los minutos y las marcas
+        // solo van en la primera entrada de cada sección (las demás son anclas dentro).
+        const tocInfo = useMemo(() => {
+            const spine = bookRef.current?.spine;
+            const map = new Map();
+            if (!spine) return map;
+            const totalLocs = Object.values(sectionSizes).reduce((a, b) => a + b, 0);
+            const progress = Number(currentPercent || 0);
+            const readMin = Number(bookData.readingMinutes || 0);
+            let minPerLoc = 1024 / 5.5 / 230; // ~230 palabras por minuto
+            if (totalLocs > 0 && progress >= 3 && readMin >= 10) {
+                const personal = (readMin / (progress / 100)) / totalLocs;
+                if (personal > 0.2 && personal < 5) minPerLoc = personal;
+            }
+            const ann = {};
+            (bookData.bookmarks || []).forEach(b => {
+                const i = spineIndexFromCfi(b.cfi);
+                if (i < 0) return;
+                const k = b.kind === 'note' ? 'notes' : (b.note?.includes('[Subrayado]') ? 'hl' : null);
+                if (!k) return;
+                ann[i] = ann[i] || { hl: 0, notes: 0 };
+                ann[i][k] += 1;
+            });
+            const seen = new Set();
+            flatToc.forEach(item => {
+                const href = item.href?.split('#')[0];
+                let idx = -1;
+                try { idx = href ? (spine.get(href)?.index ?? -1) : -1; } catch (_) { idx = -1; }
+                const first = idx >= 0 && !seen.has(idx);
+                if (first) seen.add(idx);
+                const size = sectionSizes[idx] || 0;
+                map.set(item.href, {
+                    idx,
+                    first,
+                    minutes: first && size ? Math.max(1, Math.round(size * minPerLoc)) : 0,
+                    ann: first ? ann[idx] || null : null,
+                });
+            });
+            return map;
+        }, [flatToc, sectionSizes, currentPercent, bookData.readingMinutes, bookData.bookmarks]);
+
 
         // Cleanup reader timers on unmount
         useEffect(() => () => {
@@ -386,9 +494,50 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
             }
         }, [dyslexiaAddon, dyslexiaModeActive]); // eslint-disable-line react-hooks/exhaustive-deps
 
+        // ── Barra del lector (L1): menús «Anotar» y «⋯», y ocultarse sola mientras lees ──
+        const [showAnnotateMenu, setShowAnnotateMenu] = useState(false);
+        const [showMoreMenu, setShowMoreMenu] = useState(false);
+        const closeBarMenus = useCallback(() => { setShowAnnotateMenu(false); setShowMoreMenu(false); }, []);
+        const [barAutoHide, setBarAutoHide] = useState(() => {
+            try { return localStorage.getItem('sr_reader_bar_autohide') !== 'false'; } catch { return true; }
+        });
+        useEffect(() => {
+            try { localStorage.setItem('sr_reader_bar_autohide', barAutoHide ? 'true' : 'false'); } catch (_) {}
+        }, [barAutoHide]);
+        const [barIdle, setBarIdle] = useState(false);
+        const barHoverRef = useRef(false);
+        const barHideTimerRef = useRef(null);
+        const barMustStay = showToc || showFontMenu || showBrightness || showSearch || showAutoScrollPanel ||
+            showAnnotationsPanel || showTtsPanel || showAnnotateMenu || showMoreMenu || isHighlighting ||
+            !!pendingBookmarkCfi || !!quoteModal;
+        const scheduleBarHide = useCallback((delay = 2500) => {
+            clearTimeout(barHideTimerRef.current);
+            barHideTimerRef.current = setTimeout(() => {
+                if (!barHoverRef.current) setBarIdle(true);
+            }, delay);
+        }, []);
+        useEffect(() => {
+            if (!barAutoHide || isFullscreen || focusMode || barMustStay || !isReady) {
+                clearTimeout(barHideTimerRef.current);
+                setBarIdle(false);
+                return;
+            }
+            scheduleBarHide(4000);
+            return () => clearTimeout(barHideTimerRef.current);
+        }, [barAutoHide, isFullscreen, focusMode, barMustStay, isReady, scheduleBarHide]);
+        const onBarEnter = useCallback(() => {
+            barHoverRef.current = true;
+            clearTimeout(barHideTimerRef.current);
+            setBarIdle(false);
+        }, []);
+        const onBarLeave = useCallback(() => {
+            barHoverRef.current = false;
+            if (barAutoHide && !isFullscreen && !focusMode && !barMustStay) scheduleBarHide();
+        }, [barAutoHide, isFullscreen, focusMode, barMustStay, scheduleBarHide]);
+
         // Cerrar popups al click fuera
         useEffect(() => {
-            const close = () => { setShowToc(false); setShowFontMenu(false); setShowBrightness(false); setShowTtsPanel(false); };
+            const close = () => { setShowToc(false); setShowFontMenu(false); setShowBrightness(false); setShowTtsPanel(false); setShowAnnotateMenu(false); setShowMoreMenu(false); setFootnote(null); };
             document.addEventListener('click', close);
             return () => document.removeEventListener('click', close);
         }, []);
@@ -398,6 +547,30 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
             const timer = setTimeout(() => searchInputRef.current?.focus(), 30);
             return () => clearTimeout(timer);
         }, [showSearch]);
+
+        // B1 — la biblioteca enseña en qué capítulo vas («Seguir leyendo»).
+        useEffect(() => {
+            if (!currentChapterTitle) return;
+            try { localStorage.setItem(`sr_last_chapter_${bookData.id}`, currentChapterTitle); } catch (_) {}
+        }, [currentChapterTitle, bookData.id]);
+
+        // Escape cierra la burbuja de la nota.
+        useEffect(() => {
+            if (!footnote) return;
+            const onKey = (e) => { if (e.key === 'Escape') setFootnote(null); };
+            window.addEventListener('keydown', onKey);
+            return () => window.removeEventListener('keydown', onKey);
+        }, [footnote]);
+
+        // Al abrir el índice, el capítulo en curso queda a la vista.
+        const tocListRef = useRef(null);
+        useEffect(() => {
+            if (!showToc) return;
+            const timer = setTimeout(() => {
+                tocListRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' });
+            }, 40);
+            return () => clearTimeout(timer);
+        }, [showToc]);
 
         const getPercentage = useCallback((book, cfi) => {
             if (!book || !cfi) return 0;
@@ -580,10 +753,49 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                                 head.appendChild(sStyle);
                             }
                         }
+                        // L5 — Notas al pie: la llamada abre una burbuja en vez de saltar al final.
+                        // Escucha en captura en el documento para adelantarse al onclick de epub.js.
+                        try {
+                            const noteDoc = contents.document;
+                            if (noteDoc && !noteDoc.__sharkNotes) {
+                                noteDoc.__sharkNotes = true;
+                                noteDoc.addEventListener('click', (e) => {
+                                    const a = e.target?.closest?.('a[href]');
+                                    if (!a || !isNoteRefAnchor(a)) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    openFootnoteRef.current?.(a, contents);
+                                }, true);
+                            }
+                        } catch (_) {}
+                        // Títulos «ocultos» colocados muy fuera de la página (p. ej. left:-999em
+                        // en las portadas de Standard Ebooks): epub.js mide el ancho del capítulo
+                        // con un Range que los incluye, y una portada de una página salía con
+                        // ~50 páginas en blanco. Se quitan del flujo y se vuelve a medir.
+                        try {
+                            const win = contents.window;
+                            const body = contents.document.body;
+                            let hidden = 0;
+                            if (win && body) {
+                                for (const node of body.querySelectorAll('*')) {
+                                    const pos = win.getComputedStyle(node).position;
+                                    if (pos !== 'absolute' && pos !== 'fixed') continue;
+                                    const r = node.getBoundingClientRect();
+                                    if (r.right < -50 || r.bottom < -50) {
+                                        node.style.setProperty('display', 'none', 'important');
+                                        hidden++;
+                                    }
+                                }
+                            }
+                            if (hidden && typeof contents.expand === 'function') contents.expand();
+                        } catch (_) {}
                     });
 
                     rendition.on('click', (e) => {
                         setShowToc(false);
+                        setShowAnnotateMenu(false);
+                        setShowMoreMenu(false);
+                        setFootnote(null);
                         setShowFontMenu(false);
                         setShowBrightness(false);
                         setDictionaryPopup(null);
@@ -673,6 +885,13 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
 
                     book.loaded.navigation.then((nav) => {
                         if (!isMounted || !nav?.toc) return;
+                        // Nombres internos del archivo («Titlepage», «Imprint») → «Portada», «Créditos».
+                        const relabel = (items) => items.map(item => ({
+                            ...item,
+                            label: friendlyTocLabel(item.label, lang),
+                            subitems: item.subitems?.length ? relabel(item.subitems) : item.subitems,
+                        }));
+                        nav = { ...nav, toc: relabel(nav.toc) };
                         setToc(nav.toc);
                         // Build flat href←’label Map for O(1) chapter lookup in relocated
                         tocMapRef.current = new Map();
@@ -750,6 +969,15 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                         if (!isMounted) return;
                         locationsReadyRef.current = true;
                         setLocationsGenerating(false);
+                        // Tamaño de cada sección (en «locations» de ~1024 letras) para el índice
+                        try {
+                            const counts = {};
+                            (book.locations._locations || []).forEach(cfi => {
+                                const idx = spineIndexFromCfi(cfi);
+                                if (idx >= 0) counts[idx] = (counts[idx] || 0) + 1;
+                            });
+                            setSectionSizes(counts);
+                        } catch (_) {}
                         const loc = renditionRef.current && renditionRef.current.currentLocation();
                         if (loc && loc.start && loc.start.cfi) {
                             const pct = Math.round((book.locations.percentageFromCfi(loc.start.cfi) || 0) * 100);
@@ -785,6 +1013,7 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                     rendition.on('relocated', (location) => {
                         if (!isMounted) return;
                         const displayCfi = location.start.cfi;
+                        setFootnote(null);
                         const saveCfi = (location.end && location.end.cfi) ? location.end.cfi : displayCfi;
                         setCurrentCfi(displayCfi);
 
@@ -1030,6 +1259,9 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
         }, [columnWidth, isReady, readFlow]);
 
         useEffect(() => {
+            // E2 — con el lector en segundo plano (la voz sigue en la biblioteca),
+            // las flechas y la rueda son de la biblioteca, no pasan páginas.
+            if (isBackground) return undefined;
             let wheelTimeout;
             const handleUniversalWheel = (e) => {
                 if (readFlow !== 'paginated') return;
@@ -1080,7 +1312,7 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                 window.removeEventListener('epub-wheel', handleUniversalWheel);
                 if (wheelTimeout) clearTimeout(wheelTimeout);
             };
-        }, [readFlow, prevPage, nextPage, scheduleReaderTimeout, goBackHistory]);
+        }, [readFlow, prevPage, nextPage, scheduleReaderTimeout, goBackHistory, isBackground]);
 
         // Auto-scroll — requestAnimationFrame (smooth 60fps, replaces jittery setInterval)
         useEffect(() => {
@@ -1534,6 +1766,82 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
         }, [scheduleReaderTimeout, speakTtsEl]);
         useEffect(() => { restartTtsFromCurrentRef.current = restartTtsFromCurrent; }, [restartTtsFromCurrent]);
 
+        // E2 — saltar al párrafo/frase siguiente o anterior sin parar la lectura.
+        const skipTts = useCallback((delta) => {
+            if (!ttsActiveRef.current) return;
+            const queue = ttsQueueRef.current;
+            const target = ttsIndexRef.current + delta;
+            if (target < 0) return;
+            ttsActiveRef.current = false;
+            try { window.speechSynthesis.cancel(); } catch (_) {}
+            try { ttsAudioRef.current?.pause(); } catch (_) {}
+            ttsAudioRef.current = null;
+            setTtsStatus('playing');
+            scheduleReaderTimeout(() => {
+                ttsActiveRef.current = true;
+                if (target >= queue.length) { clearTtsHighlight(); advanceTtsPageRef.current?.(); return; }
+                speakTtsEl(target);
+            }, 60);
+        }, [scheduleReaderTimeout, speakTtsEl, clearTtsHighlight]);
+
+        // E2 — la voz sigue fuera del lector: publicar estado y controles para el
+        // mini reproductor de la biblioteca y para las teclas multimedia de Windows.
+        useEffect(() => {
+            if (ttsStatus === 'idle') { ttsBridge.clear(bookData.id); return; }
+            const voiceLabel = ttsEngine === 'neural'
+                ? (NEURAL_VOICES.find(v => v.id === ttsNeuralVoice)?.label || '').split(' — ')[0]
+                : 'Voz del sistema';
+            ttsBridge.publish({
+                status: ttsStatus,
+                bookId: bookData.id,
+                bookName: bookData.name || '',
+                author: bookData.author || '',
+                chapter: currentChapterTitle || '',
+                coverUrl: bookData.coverUrl || null,
+                voiceLabel,
+                rate: ttsRate,
+            });
+            ttsBridge.setController(bookData.id, {
+                pause: pauseTts,
+                resume: resumeTts,
+                toggle: () => (ttsStatus === 'playing' ? pauseTts() : resumeTts()),
+                stop: stopTts,
+                next: () => skipTts(1),
+                prev: () => skipTts(-1),
+            });
+        }, [ttsStatus, ttsEngine, ttsNeuralVoice, ttsRate, currentChapterTitle, bookData.id, bookData.name, bookData.author, bookData.coverUrl, pauseTts, resumeTts, stopTts, skipTts]);
+        useEffect(() => () => ttsBridge.clear(bookData.id), [bookData.id]);
+
+        // Teclas multimedia y controles de Windows (Media Session de Chromium).
+        useEffect(() => {
+            const ms = typeof navigator !== 'undefined' ? navigator.mediaSession : null;
+            if (!ms) return undefined;
+            if (ttsStatus === 'idle') {
+                try { ms.playbackState = 'none'; ms.metadata = null; } catch (_) {}
+                return undefined;
+            }
+            try {
+                ms.metadata = new window.MediaMetadata({
+                    title: currentChapterTitle || bookData.name || 'SharkReader',
+                    artist: bookData.author || '',
+                    album: bookData.name || '',
+                    artwork: bookData.coverUrl ? [{ src: bookData.coverUrl, sizes: '512x768' }] : [],
+                });
+                ms.playbackState = ttsStatus === 'playing' ? 'playing' : 'paused';
+            } catch (_) {}
+            const handlers = {
+                play: () => resumeTts(),
+                pause: () => pauseTts(),
+                stop: () => stopTts(),
+                nexttrack: () => skipTts(1),
+                previoustrack: () => skipTts(-1),
+            };
+            Object.entries(handlers).forEach(([action, fn]) => { try { ms.setActionHandler(action, fn); } catch (_) {} });
+            return () => {
+                Object.keys(handlers).forEach(action => { try { ms.setActionHandler(action, null); } catch (_) {} });
+            };
+        }, [ttsStatus, currentChapterTitle, bookData.name, bookData.author, bookData.coverUrl, pauseTts, resumeTts, stopTts, skipTts]);
+
         // Cortar el TTS al desmontar el lector o cambiar de libro
         useEffect(() => () => {
             ttsActiveRef.current = false;
@@ -1790,7 +2098,7 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
 
         // Export pensado para pegar en Obsidian: frontmatter YAML + agrupado por capítulo.
         const buildObsidianMarkdown = () => {
-            const today = new Date().toISOString().slice(0, 10);
+            const today = localDateKey();
             const esc = (s) => String(s).replace(/"/g, "'");
             const tags = (bookData.tags && bookData.tags.length)
                 ? bookData.tags.map(t => `"${esc(t)}"`).join(', ')
@@ -1924,9 +2232,11 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
             </div>
         );
 
-        const renderFontMenu = (dock) => (
+        const renderFontMenu = (dock, bar = false) => (
             <EpubReaderSettings
                 dock={dock}
+                bar={bar}
+                onOpen={closeBarMenus}
                 showFontMenu={showFontMenu} setShowFontMenu={setShowFontMenu}
                 setShowToc={setShowToc} setShowBrightness={setShowBrightness} setShowAutoScrollPanel={setShowAutoScrollPanel}
                 fontFamily={fontFamily} setFontFamily={setFontFamily}
@@ -1995,13 +2305,57 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                                 <span className={`inline-block transition-transform duration-200 ${open ? 'rotate-90' : 'rotate-0'}`}>›</span>
                             </button>
                         )}
-                        <button onClick={() => jumpToToc(item.href)}
-                            className={`flex-1 text-left text-xs py-1.5 px-2 hover:bg-[var(--highlight)]/20 rounded-lg transition truncate ${!hasSubs ? 'ml-5' : ''} ${isActive ? 'bg-[var(--highlight)] text-white font-black' : 'font-medium'}`}>
-                            {item.label}
-                        </button>
+                        <div className={`flex-1 min-w-0 ${!hasSubs ? 'ml-5' : ''}`}>
+                            <TocRow item={item} isActive={isActive} onPick={() => jumpToToc(item.href)} />
+                        </div>
                     </div>
                     {hasSubs && open && item.subitems.map((sub, j) => <TocItem key={j} item={sub} depth={depth + 1} />)}
                 </div>
+            );
+        };
+
+        // Fila del índice: marca de leído, nombre, subrayados/notas y minutos.
+        const TocRow = ({ item, isActive, onPick }) => {
+            const info = tocInfo.get(item.href);
+            const curIdx = currentSection - 1;
+            const status = !info || info.idx < 0 || curIdx < 0 ? 'unknown'
+                : info.idx < curIdx ? 'read'
+                : info.idx === curIdx ? 'current' : 'unread';
+            const annBits = [];
+            if (info?.ann?.hl) annBits.push(`${info.ann.hl} ${info.ann.hl === 1 ? 'subrayado' : 'subrayados'}`);
+            if (info?.ann?.notes) annBits.push(`${info.ann.notes} ${info.ann.notes === 1 ? 'nota' : 'notas'}`);
+            const pagePct = isActive && readFlow === 'paginated' && chapterTotal > 1
+                ? Math.round((chapterPage / chapterTotal) * 100) : null;
+            return (
+                <button onClick={onPick}
+                    className="w-full text-left rounded-lg px-2 py-1.5 transition hover:bg-[var(--highlight)]/15"
+                    style={isActive ? { backgroundColor: 'color-mix(in srgb, var(--highlight) 16%, transparent)' } : undefined}
+                    aria-current={isActive ? 'true' : undefined}>
+                    <span className="flex items-center gap-2 min-w-0">
+                        <span className="w-3 flex-shrink-0 text-[11px] font-black leading-none text-center"
+                            style={{ color: status === 'current' || isActive ? 'var(--highlight)' : '#22c55e' }}
+                            aria-label={status === 'read' ? 'Leído' : status === 'current' ? 'Aquí vas' : undefined}>
+                            {status === 'read' ? '✓' : (status === 'current' || isActive) ? '●' : ''}
+                        </span>
+                        <span className={`flex-1 min-w-0 truncate text-xs ${isActive ? 'font-black' : status === 'unread' ? 'font-medium opacity-60' : 'font-semibold'}`}>
+                            {item.label}
+                        </span>
+                        {annBits.length > 0 && (
+                            <span className="flex-shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold"
+                                style={{ backgroundColor: 'color-mix(in srgb, var(--text-color) 9%, transparent)' }}>
+                                {annBits.join(' · ')}
+                            </span>
+                        )}
+                        {info?.minutes > 0 && (
+                            <span className="flex-shrink-0 text-[10px] font-bold opacity-45 tabular-nums">{info.minutes} min</span>
+                        )}
+                    </span>
+                    {pagePct !== null && (
+                        <span className="mt-1 ml-5 block h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--border-color)' }}>
+                            <span className="block h-full rounded-full" style={{ width: `${pagePct}%`, backgroundColor: 'var(--highlight)' }} />
+                        </span>
+                    )}
+                </button>
             );
         };
 
@@ -2034,18 +2388,28 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
             </div>
         ) : null;
 
-        const TtsBtn = ({ dock }) => {
+        const TtsBtn = ({ dock, bar }) => {
             if (!window.speechSynthesis) return null;
             const preferredVoices = ttsVoices.filter(v => v.lang?.toLowerCase().startsWith(lang === 'es' ? 'es' : 'en'));
             const voiceList = preferredVoices.length > 0 ? preferredVoices : ttsVoices;
+            const toggle = () => { setShowTtsPanel(p => !p); setShowToc(false); setShowFontMenu(false); setShowBrightness(false); setShowAutoScrollPanel(false); closeBarMenus(); };
             return (
                 <div className="relative" onClick={e => e.stopPropagation()}>
-                    <button
-                        onClick={() => { setShowTtsPanel(p => !p); setShowToc(false); setShowFontMenu(false); setShowBrightness(false); setShowAutoScrollPanel(false); }}
-                        className={`p-2 rounded-xl transition ${showTtsPanel ? 'bg-white/25' : ttsStatus === 'playing' ? 'text-green-400 hover:bg-white/15' : 'hover:bg-white/15'}`}
-                        title="Leer en voz alta">
-                        <Icons.Speaker />
-                    </button>
+                    {bar ? (
+                        <button onClick={toggle} className="rb-btn" aria-expanded={showTtsPanel}
+                            aria-pressed={ttsStatus === 'playing' && !showTtsPanel ? true : undefined}
+                            title="Leer en voz alta">
+                            <Icons.Speaker />
+                            <span className="hidden md:inline">{ttsStatus === 'playing' ? 'Escuchando' : ttsStatus === 'paused' ? 'En pausa' : 'Escuchar'}</span>
+                        </button>
+                    ) : (
+                        <button
+                            onClick={toggle}
+                            className={`p-2 rounded-xl transition ${showTtsPanel ? 'bg-white/25' : ttsStatus === 'playing' ? 'text-green-400 hover:bg-white/15' : 'hover:bg-white/15'}`}
+                            title="Leer en voz alta">
+                            <Icons.Speaker />
+                        </button>
+                    )}
                     {showTtsPanel && (
                         <div className={dock ? "dock-popup active" : "topbar-popup active"} style={{ minWidth: '240px' }} onWheel={e => e.stopPropagation()}>
                             <p className="text-[10px] font-black uppercase opacity-50 tracking-widest mb-3">Leer en voz alta</p>
@@ -2145,7 +2509,15 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
             );
         };
 
-        const TocBtn = ({ dock }) => (
+        const TocBtn = ({ dock, bar }) => bar ? (
+            <div className="relative" onClick={e => e.stopPropagation()}>
+                <button
+                    onClick={() => { setShowToc(p => !p); setShowFontMenu(false); setShowBrightness(false); setShowSearch(false); setShowAnnotationsPanel(false); setShowTtsPanel(false); closeBarMenus(); }}
+                    className="rb-btn" aria-expanded={showToc} title={`${t.toc} — capítulos y tu avance`}>
+                    <Icons.Toc /><span className="hidden md:inline">Índice</span>
+                </button>
+            </div>
+        ) : (
             <div className="relative" onClick={e => e.stopPropagation()}>
                 <button
                     onClick={() => { setShowToc(p => !p); setShowFontMenu(false); setShowBrightness(false); setShowSearch(false); setShowAnnotationsPanel(false); }}
@@ -2198,17 +2570,14 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                     </div>
                 )}
 
-                {/* ── BARRA SUPERIOR — Modo Normal ── */}
+                {/* ── BARRA SUPERIOR — Modo Normal (L1: sobria, con nombres, se esconde sola) ── */}
                 {!isFullscreen && (
-                    <div className={`flex-shrink-0 flex flex-col text-white shadow-md z-40 focus-mode-toolbar ${focusMode && !focusToolbarVisible ? 'hidden' : ''}`} style={{ background: 'linear-gradient(to right, var(--topbar-bg), var(--highlight))' }}>
+                    <div className={`reader-bar flex-shrink-0 flex flex-col z-40 focus-mode-toolbar ${focusMode && !focusToolbarVisible ? 'hidden' : ''} ${barIdle ? 'is-idle' : ''}`}
+                        onMouseEnter={onBarEnter} onMouseLeave={onBarLeave}>
 
                         {/* Fila 1: pestañas (solo cuando se pasan tabs) */}
                         {tabs && (
-                            <div role="tablist" aria-label="Libros abiertos" className="flex items-stretch flex-shrink-0 overflow-x-auto overflow-y-hidden select-none" style={{ height: '30px', backgroundColor: 'rgba(0,0,0,0.22)', borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
-                                <button onClick={onGoToLibrary} aria-label="Ir a biblioteca" className="px-3 h-full hover:bg-white/10 transition flex-shrink-0 flex items-center opacity-70 hover:opacity-100" title="Ir a biblioteca">
-                                    <Icons.Library />
-                                </button>
-                                <div className="w-px bg-white/10 flex-shrink-0 self-stretch my-1"></div>
+                            <div role="tablist" aria-label="Libros abiertos" className="reader-tabs flex items-stretch flex-shrink-0 overflow-x-auto overflow-y-hidden select-none" style={{ height: '30px' }}>
                                 {tabs.map(tab => {
                                     const book = allBooks && allBooks.find(b => b.id === tab.bookId);
                                     const isTabActive = tab.id === activeTabId;
@@ -2218,103 +2587,164 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                                             aria-selected={isTabActive}
                                             tabIndex={0}
                                             title={book?.name || 'Libro'}
-                                            className={`flex items-center gap-1.5 px-3 flex-shrink-0 max-w-[180px] min-w-[80px] cursor-pointer group border-r border-white/10 relative transition-all ${isTabActive ? 'bg-white/15' : 'hover:bg-white/10 opacity-70 hover:opacity-100'}`}
+                                            className={`flex items-center gap-1.5 px-3 flex-shrink-0 max-w-[200px] min-w-[80px] cursor-pointer group relative transition-all ${isTabActive ? '' : 'opacity-55 hover:opacity-90'}`}
+                                            style={{ borderRight: '1px solid var(--border-color)', backgroundColor: isTabActive ? 'var(--bg-color)' : 'transparent' }}
                                             onClick={() => onSwitchTab && onSwitchTab(tab.id)}
                                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSwitchTab && onSwitchTab(tab.id); } }}>
-                                            {isTabActive && <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-white rounded-t" />}
-                                            <span className="text-white text-[11px] font-semibold truncate flex-1 leading-none">
+                                            {isTabActive && <div className="absolute top-0 left-0 right-0 h-0.5 rounded-b" style={{ backgroundColor: 'var(--highlight)' }} />}
+                                            <span className="text-[11px] font-semibold truncate flex-1 leading-none">
                                                 {book?.name || 'Cargando...'}
                                             </span>
                                             <button
                                                 onClick={(e) => onCloseTab && onCloseTab(tab.id, e)}
                                                 aria-label={`Cerrar pestaña: ${book?.name || 'Libro'}`}
-                                                className="opacity-0 group-hover:opacity-50 hover:!opacity-100 text-white hover:bg-white/20 rounded w-4 h-4 flex items-center justify-center flex-shrink-0 transition text-xs leading-none">
+                                                className="opacity-0 group-hover:opacity-60 hover:!opacity-100 focus-visible:opacity-100 rounded w-4 h-4 flex items-center justify-center flex-shrink-0 transition text-xs leading-none">
                                                 ×
                                             </button>
                                         </div>
                                     );
                                 })}
-                                <button onClick={onGoToLibrary} title="Abrir biblioteca / añadir libro"
-                                    className="px-3 h-full text-white/40 hover:text-white hover:bg-white/10 transition flex-shrink-0 flex items-center justify-center text-xl font-light leading-none">
+                                <button onClick={onGoToLibrary} title="Abrir otro libro de la biblioteca" aria-label="Abrir otro libro"
+                                    className="px-3 h-full opacity-45 hover:opacity-100 transition flex-shrink-0 flex items-center justify-center text-lg font-light leading-none">
                                     +
                                 </button>
                             </div>
                         )}
 
-                        {/* Fila 2: controles de lectura */}
-                        <div className="h-12 flex items-center justify-between px-2.5">
-                            {/* Izquierda: back + título (sin tabs) | solo título+info (con tabs) */}
-                            {!tabs ? (
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                    <button onClick={onClose} aria-label="Volver a la biblioteca" className="p-1.5 hover:bg-black/20 rounded-full transition flex-shrink-0 transform hover:-translate-x-1"><Icons.Back /></button>
-                                    <button onClick={onOpenBookInfo} className="flex items-center gap-1.5 hover:bg-black/10 px-2 py-1 rounded-xl transition min-w-0">
-                                        <span className="font-bold text-sm tracking-wide truncate max-w-[150px] sm:max-w-xs">{bookData.name}</span>
-                                        <Icons.Info />
-                                    </button>
-                                </div>
-                            ) : (
-                                <button onClick={onOpenBookInfo} className="flex items-center gap-1.5 hover:bg-black/10 px-2 py-1 rounded-xl transition min-w-0 max-w-[200px]" title="Info del libro">
-                                    <span className="font-bold text-sm tracking-wide truncate opacity-90">{bookData.name}</span>
-                                    <Icons.Info className="flex-shrink-0 opacity-60 w-4 h-4" />
-                                </button>
-                            )}
+                        {/* Fila 2: Biblioteca · título y capítulo · Índice, Texto, Anotar, Escuchar, ⋯ */}
+                        <div className="h-12 flex items-center gap-2 px-2.5">
+                            <button onClick={tabs ? onGoToLibrary : onClose} className="rb-btn flex-shrink-0" title="Volver a la biblioteca">
+                                <Icons.Back /><span className="hidden sm:inline">Biblioteca</span>
+                            </button>
 
-                            <div className="flex items-center gap-0.5 sm:gap-1 flex-shrink-0">
-                                <TocBtn dock={false} />
-                                <div className="w-px h-5 bg-white/20 hidden sm:block mx-0.5"></div>
-                                <ZoomControls />
-                                <BrightnessBtn dock={false} />
-                                <DyslexiaBtn />
-                                {renderFontMenu(false)}
-                                <div className="w-px h-5 bg-white/20 mx-0.5"></div>
-                                <button onClick={handleAddBookmark} className="p-1.5 hover:bg-white/15 rounded-xl transition" title="Marcador rápido">
-                                    <Icons.Bookmark fill={isBookmarked ? "#facc15" : "none"} color={isBookmarked ? "#facc15" : "currentColor"} />
-                                </button>
-                                <button onClick={handleAddMarginNote} className="p-1.5 hover:bg-white/15 rounded-xl transition" title="Crear nota al margen">
-                                    <Icons.Notes />
-                                </button>
-                                <button onClick={toggleAnnotationsPanel} className={`p-1.5 rounded-xl transition ${showAnnotationsPanel ? 'bg-white/25' : 'hover:bg-white/15'}`} title="Abrir panel de anotaciones">
-                                    <span className="relative inline-flex">
-                                        <Icons.AnnotationPanel />
-                                        {currentAnnotations.length > 0 && <span className="absolute -right-2 -top-2 min-w-[16px] rounded-full bg-fuchsia-400 px-1 text-[9px] font-black text-slate-950">{currentAnnotations.length}</span>}
-                                    </span>
-                                </button>
-                                <button onClick={() => setIsHighlighting(!isHighlighting)}
-                                    className={`p-1.5 rounded-xl transition ${isHighlighting ? 'bg-yellow-400 text-yellow-900 shadow-inner' : 'hover:bg-white/15'}`}
-                                    title={t.highlight}>
-                                    <Icons.Highlighter />
-                                </button>
-                                {isHighlighting && (
-                                    <div className="flex items-center gap-1 px-1.5">
-                                        {Object.entries(HIGHLIGHT_PRESETS).map(([id, preset]) => (
-                                            <button
-                                                key={id}
-                                                onClick={() => setHighlightColor(id)}
-                                                title={highlightLabels[id] || preset.label}
-                                                className={`h-4 w-4 rounded-full border transition ${highlightColor === id ? 'scale-110 border-white' : 'border-white/30'}`}
-                                                style={{ backgroundColor: preset.fill.replace(/0\.\d+\)/, '1)') }}
-                                            />
-                                        ))}
-                                    </div>
+                            <button onClick={onOpenBookInfo} className="flex-1 min-w-0 flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg transition hover:bg-[color-mix(in_srgb,var(--text-color)_7%,transparent)]" title="Información del libro">
+                                <span className="truncate text-[13px] font-bold">{bookData.name}</span>
+                                {currentChapterTitle && currentChapterTitle !== bookData.name && (
+                                    <span className="hidden lg:inline truncate text-[13px] font-medium opacity-55">· {currentChapterTitle}</span>
                                 )}
-                                <button onClick={() => setShowSearch(p => !p)}
-                                    className={`p-1.5 rounded-xl transition ${showSearch ? 'bg-white/25' : 'hover:bg-white/15'}`}
-                                    title="Buscar en el libro">
-                                    <Icons.Search />
-                                </button>
-                                <AutoScrollBtn dock={false} />
-                                <TtsBtn dock={false} />
-                                <button onClick={onOpenSettings} className="p-1.5 hover:bg-white/15 rounded-xl transition hidden sm:block" title={t.settings}>
-                                    <Icons.Settings />
-                                </button>
-                                {onToggleSpread && (
-                                    <button onClick={onToggleSpread} className={`p-1.5 rounded-xl transition text-sm leading-none hidden sm:block ${readLayout === 'auto' ? 'bg-white/25' : 'hover:bg-white/15'}`} title={readLayout === 'auto' ? 'Vista simple' : 'Doble página'}>
-                                        ⊞
+                            </button>
+
+                            <div className="flex items-center gap-0.5 flex-shrink-0">
+                                {TocBtn({ bar: true })}
+                                {renderFontMenu(false, true)}
+
+                                {/* Anotar: subrayar, marcador, nota y panel */}
+                                <div className="relative" onClick={e => e.stopPropagation()}>
+                                    <button className="rb-btn" aria-expanded={showAnnotateMenu} aria-pressed={isHighlighting && !showAnnotateMenu ? true : undefined}
+                                        onClick={() => { setShowAnnotateMenu(p => !p); setShowMoreMenu(false); setShowToc(false); setShowFontMenu(false); setShowTtsPanel(false); }}
+                                        title="Subrayar, marcadores y notas">
+                                        <Icons.Highlighter />
+                                        <span className="hidden md:inline">{isHighlighting ? 'Subrayando' : 'Anotar'}</span>
+                                        {isHighlighting && (
+                                            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: (HIGHLIGHT_PRESETS[highlightColor] || HIGHLIGHT_PRESETS.yellow).fill.replace(/0\.\d+\)/, '1)') }} />
+                                        )}
+                                        {isBookmarked && <span className="text-[10px]" style={{ color: '#facc15' }} aria-label="Página con marcador">●</span>}
                                     </button>
-                                )}
-                                <button onClick={toggleFullscreen} className="p-1.5 hover:bg-white/15 rounded-xl transition" title={t.fullscreen}>
-                                    <Icons.Fullscreen />
-                                </button>
+                                    {showAnnotateMenu && (
+                                        <div className="topbar-popup active rb-menu" onWheel={e => e.stopPropagation()} role="menu">
+                                            <button role="menuitemcheckbox" aria-checked={isHighlighting} className="rb-item"
+                                                onClick={() => setIsHighlighting(v => !v)}>
+                                                <Icons.Highlighter /> Subrayar al seleccionar
+                                                <span className="rb-hint">{isHighlighting ? 'Activado' : 'Desactivado'}</span>
+                                            </button>
+                                            <div className="flex items-center gap-2 px-3 pb-2 pt-1">
+                                                {Object.entries(HIGHLIGHT_PRESETS).map(([id, preset]) => (
+                                                    <button key={id}
+                                                        onClick={() => { setHighlightColor(id); setIsHighlighting(true); }}
+                                                        title={highlightLabels[id] || preset.label}
+                                                        aria-label={`Color: ${highlightLabels[id] || preset.label}`}
+                                                        aria-pressed={highlightColor === id}
+                                                        className="flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-semibold transition"
+                                                        style={{ backgroundColor: highlightColor === id ? 'color-mix(in srgb, var(--text-color) 10%, transparent)' : 'transparent' }}>
+                                                        <span className="h-3 w-3 rounded-full" style={{ backgroundColor: preset.fill.replace(/0\.\d+\)/, '1)') }} />
+                                                        {highlightLabels[id] || preset.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                            <div className="rb-sep" />
+                                            <button role="menuitem" className="rb-item" onClick={() => { setShowAnnotateMenu(false); handleAddBookmark(); }}>
+                                                <Icons.Bookmark fill={isBookmarked ? '#facc15' : 'none'} color={isBookmarked ? '#facc15' : 'currentColor'} />
+                                                {isBookmarked ? 'Quitar el marcador de esta página' : 'Marcador en esta página'}
+                                            </button>
+                                            <button role="menuitem" className="rb-item" onClick={() => { setShowAnnotateMenu(false); handleAddMarginNote(); }}>
+                                                <Icons.Notes /> Nota al margen
+                                            </button>
+                                            <button role="menuitem" className="rb-item" onClick={() => { setShowAnnotateMenu(false); toggleAnnotationsPanel(); }}>
+                                                <Icons.AnnotationPanel /> Ver mis anotaciones
+                                                <span className="rb-hint">{currentAnnotations.length}</span>
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {TtsBtn({ bar: true })}
+
+                                {/* ⋯ Lo demás */}
+                                <div className="relative" onClick={e => e.stopPropagation()}>
+                                    <button className="rb-btn" aria-expanded={showMoreMenu} aria-label="Más opciones" title="Más opciones"
+                                        onClick={() => { setShowMoreMenu(p => !p); setShowAnnotateMenu(false); setShowToc(false); setShowFontMenu(false); setShowTtsPanel(false); }}>
+                                        <Icons.More />
+                                    </button>
+                                    {showMoreMenu && (
+                                        <div className="topbar-popup active rb-menu" style={{ maxHeight: 'calc(100vh - 140px)', overflowY: 'auto' }} onWheel={e => e.stopPropagation()} role="menu">
+                                            <button role="menuitem" className="rb-item" onClick={() => { setShowMoreMenu(false); setShowSearch(true); }}>
+                                                <Icons.Search /> Buscar en el libro <span className="rb-hint">Ctrl+F</span>
+                                            </button>
+                                            <div className="rb-sep" />
+                                            <div className="rb-label">Tamaño del texto</div>
+                                            <div className="flex items-center gap-2 px-2.5 pb-1.5">
+                                                <button className="rb-btn" aria-label="Reducir texto" onClick={() => setFontSize(s => Math.max(50, s - 10))}>−</button>
+                                                <span className="flex-1 text-center text-xs font-black tabular-nums">{fontSize} %</span>
+                                                <button className="rb-btn" aria-label="Aumentar texto" onClick={() => setFontSize(s => Math.min(250, s + 10))}>+</button>
+                                            </div>
+                                            <div className="rb-label">Brillo</div>
+                                            <div className="flex items-center gap-2 px-3 pb-2">
+                                                <input type="range" min="10" max="100" value={brightness} aria-label="Brillo"
+                                                    onChange={e => setBrightness(Number(e.target.value))}
+                                                    className="w-full accent-[var(--highlight)]" />
+                                                <span className="text-xs font-black tabular-nums opacity-70 w-12 text-right whitespace-nowrap">{brightness} %</span>
+                                            </div>
+                                            {readFlow === 'scrolled-doc' && (
+                                                <>
+                                                    <div className="rb-label">Desplazamiento automático</div>
+                                                    <div className="flex items-center gap-2 px-3 pb-2">
+                                                        <input type="range" min="1" max="10" value={autoScrollSpeed} aria-label="Velocidad"
+                                                            onChange={e => setAutoScrollSpeed(Number(e.target.value))}
+                                                            className="flex-1 accent-[var(--highlight)]" />
+                                                        <button className="rb-btn" aria-pressed={autoScroll} onClick={() => setAutoScroll(p => !p)}>
+                                                            {autoScroll ? 'Pausar' : 'Empezar'}
+                                                        </button>
+                                                    </div>
+                                                </>
+                                            )}
+                                            <div className="rb-sep" />
+                                            {dyslexiaAddon && (
+                                                <button role="menuitemcheckbox" aria-checked={!!dyslexiaModeActive} className="rb-item" onClick={onToggleDyslexiaMode}>
+                                                    <span className="w-4 text-center text-xs font-black" style={{ fontFamily: 'OpenDyslexic, Arial, sans-serif' }}>Dx</span>
+                                                    Lectura para dislexia <span className="rb-hint">{dyslexiaModeActive ? 'Activada' : 'Desactivada'}</span>
+                                                </button>
+                                            )}
+                                            {onToggleSpread && (
+                                                <button role="menuitemcheckbox" aria-checked={readLayout === 'auto'} className="rb-item" onClick={onToggleSpread}>
+                                                    <Icons.DoublePage /> Doble página <span className="rb-hint">{readLayout === 'auto' ? 'Activada' : 'Desactivada'}</span>
+                                                </button>
+                                            )}
+                                            <button role="menuitemcheckbox" aria-checked={barAutoHide} className="rb-item" onClick={() => setBarAutoHide(v => !v)}>
+                                                <Icons.FlowVertical /> Ocultar esta barra mientras lees <span className="rb-hint">{barAutoHide ? 'Sí' : 'No'}</span>
+                                            </button>
+                                            <button role="menuitem" className="rb-item" onClick={() => { setShowMoreMenu(false); toggleFullscreen(); }}>
+                                                <Icons.Fullscreen /> Pantalla completa
+                                            </button>
+                                            <div className="rb-sep" />
+                                            <button role="menuitem" className="rb-item" onClick={() => { setShowMoreMenu(false); onOpenBookInfo?.(); }}>
+                                                <Icons.Info /> Información del libro
+                                            </button>
+                                            <button role="menuitem" className="rb-item" onClick={() => { setShowMoreMenu(false); onOpenSettings?.(); }}>
+                                                <Icons.Settings /> Ajustes de SharkReader
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -2449,6 +2879,34 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                         </div>
                     )}
 
+                    {/* L5 — Burbuja de nota al pie */}
+                    {footnote && (
+                        <div role="dialog" aria-label={`Nota ${footnote.marker || ''}`.trim()}
+                            className="absolute z-50 w-[340px] rounded-2xl border p-4 shadow-2xl fade-in"
+                            style={{ top: footnote.y, left: footnote.x, backgroundColor: 'var(--surface-bg)', borderColor: 'var(--border-color)', color: 'var(--text-color)' }}
+                            onClick={e => e.stopPropagation()}
+                            onWheel={e => e.stopPropagation()}>
+                            <p className="mb-2 text-[10px] font-black uppercase tracking-[0.18em] opacity-50">
+                                Nota {footnote.marker}
+                            </p>
+                            <div className="max-h-[220px] overflow-y-auto pr-1 text-[13.5px] leading-relaxed" style={{ fontFamily: 'Georgia, "Times New Roman", serif' }}>
+                                {footnote.loading
+                                    ? <span className="opacity-50">Cargando la nota…</span>
+                                    : footnote.text
+                                        ? footnote.text
+                                        : <span className="opacity-60">No se pudo leer esta nota aquí. Puedes abrirla en su página.</span>}
+                            </div>
+                            <div className="mt-3 flex gap-2">
+                                <button onClick={goToFootnote} className="rb-btn" style={{ border: '1px solid var(--border-color)' }}>
+                                    Ir a la nota
+                                </button>
+                                <button onClick={() => setFootnote(null)} className="rb-btn" autoFocus>
+                                    Cerrar
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Popup Diccionario */}
                     {dictionaryPopup && (
                         <div className="absolute z-50 bg-[var(--surface-bg)] border border-[var(--border-color)] shadow-2xl p-5 rounded-3xl max-w-[300px]"
@@ -2530,7 +2988,9 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                         <div className="flex items-center justify-between gap-2 p-3 border-b" style={{ borderColor: 'var(--border-color)' }}>
                             <div>
                                 <p className="text-[10px] font-black uppercase tracking-[0.22em] opacity-45">Índice</p>
-                                <p className="text-sm font-black">{flatToc.length} secciones</p>
+                                <p className="text-sm font-black">
+                                    {currentPercent > 0 ? `Vas por el ${currentPercent} %` : `${flatToc.length} secciones`}
+                                </p>
                             </div>
                             <button onClick={() => setShowToc(false)} aria-label="Cerrar índice" className="p-2 opacity-50 hover:opacity-100 transition">
                                 <Icons.Close />
@@ -2552,7 +3012,7 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                                 </div>
                             </div>
                         )}
-                        <div className="flex-1 overflow-y-auto p-3 space-y-1">
+                        <div ref={tocListRef} className="flex-1 overflow-y-auto p-3 space-y-0.5">
                             {toc.length === 0 ? (
                                 <div className="rounded-2xl border border-dashed border-black/10 dark:border-white/10 p-4 text-sm opacity-60">
                                     No hay índice disponible en este libro.
@@ -2565,11 +3025,9 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                                     const hrefKey = item.href?.split('#')[0] || '';
                                     const isActive = hrefKey && hrefKey === tocActiveHref;
                                     return (
-                                        <button key={`${item.href}-${i}`} onClick={() => { jumpToToc(item.href); setTocSearch(''); }}
-                                            className={`w-full text-left text-xs py-2 px-2 rounded-lg transition truncate ${isActive ? 'bg-[var(--highlight)] text-white font-black' : 'hover:bg-[var(--highlight)]/20 font-medium'}`}
-                                            style={{ paddingLeft: `${8 + item.depth * 14}px` }}>
-                                            {item.label}
-                                        </button>
+                                        <div key={`${item.href}-${i}`} style={{ paddingLeft: `${item.depth * 14}px` }}>
+                                            <TocRow item={item} isActive={isActive} onPick={() => { jumpToToc(item.href); setTocSearch(''); }} />
+                                        </div>
                                     );
                                 });
                             })() : toc.map((item, i) => <TocItem key={i} item={item} depth={0} />)}
