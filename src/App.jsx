@@ -259,6 +259,18 @@ const readerLoader = (label = 'Preparando lector...') => (
         // nunca se exportó) y ya hay libros que valga la pena proteger, un aviso
         // — no bloqueante, una sola vez por sesión — en vez de descubrir la
         // pérdida de datos el día que algo sale mal.
+        // Ocultar el preloader solo cuando IndexedDB y el estado terminaron de hidratar,
+        // evitando el destello de "biblioteca vacía" y "Iniciar Sesión" en el arranque.
+        useEffect(() => {
+            if (!isDbLoaded || !isStateHydrated) return;
+            const raf = requestAnimationFrame(() => {
+                if (typeof window !== 'undefined' && typeof window.__hideSharkPreloader === 'function') {
+                    window.__hideSharkPreloader();
+                }
+            });
+            return () => cancelAnimationFrame(raf);
+        }, [isDbLoaded, isStateHydrated]);
+
         const backupReminderShownRef = useRef(false);
         const backupReminderTimerRef = useRef(null);
         useEffect(() => {
@@ -2151,6 +2163,7 @@ const readerLoader = (label = 'Preparando lector...') => (
                 {view === 'library' && (
                     <LibraryView
                         ref={libraryScrollRef}
+                        isLibraryLoading={!isDbLoaded || !isStateHydrated}
                         searchTerm={searchTerm}
                         searchResultsWithMatches={searchResultsWithMatches}
                         virtualSearchResults={virtualSearchResults}

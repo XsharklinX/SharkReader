@@ -159,6 +159,7 @@ const LibraryListRow = React.memo(({
 });
 
 const LibraryView = React.forwardRef(({
+    isLibraryLoading = false,
     searchTerm,
     searchResultsWithMatches,
     virtualSearchResults,
@@ -317,7 +318,7 @@ const LibraryView = React.forwardRef(({
                     {currentFilter === 'all' && !isSelecting && libraryView !== 'series' && displayedBooks.length > 0 && (
                         <ContinueReadingStrip books={displayedBooks} openBook={openBook} openBookIds={openBookIds} handleContextMenu={handleContextMenu} />
                     )}
-                    {displayedBooks.length === 0 && (() => {
+                    {!isLibraryLoading && displayedBooks.length === 0 && (() => {
                         const isSearch = !!searchTerm.trim();
                         const isFiltered = currentFilter !== 'all';
                         const isEmptyLibrary = libraryBookCount === 0;
