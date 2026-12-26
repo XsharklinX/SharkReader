@@ -145,4 +145,22 @@ test.describe('SharkReader Desktop QA', () => {
             fs.rmSync(tmpBookDir, { recursive: true, force: true });
         }
     });
+
+    test('permite omitir el tutorial de bienvenida con "Ver más tarde" sin crear perfil', async () => {
+        const { app, page, userDataDir } = await launchIsolatedApp();
+        const pageErrors = [];
+        page.on('pageerror', err => pageErrors.push(err.message));
+
+        try {
+            const tutorialDialog = page.getByRole('dialog', { name: /Tutorial de bienvenida/i });
+            await expect(tutorialDialog).toBeVisible({ timeout: 10000 });
+            await tutorialDialog.getByRole('button', { name: /Ver más tarde/i }).click();
+            await expect(tutorialDialog).toBeHidden({ timeout: 5000 });
+            await expect(page.getByRole('button', { name: /Iniciar Sesión/i })).toBeVisible({ timeout: 5000 });
+            expect(pageErrors).toEqual([]);
+        } finally {
+            await app.close();
+            fs.rmSync(userDataDir, { recursive: true, force: true });
+        }
+    });
 });

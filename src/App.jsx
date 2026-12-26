@@ -327,6 +327,7 @@ const readerLoader = (label = 'Preparando lector...') => (
             resetTutorialCooldown,
             resetOnboardingState,
         } = useOnboarding({ view, booksCount: books.length, isResettingRef });
+        const [onboardingDismissed, setOnboardingDismissed] = useState(false);
 
         // ── SYNC CARPETA LOCAL ──
         const [syncFolder, setSyncFolder] = useState('');
@@ -1705,10 +1706,10 @@ const readerLoader = (label = 'Preparando lector...') => (
                     </SharkyProvider>
                 )}
 
-                {(showWelcomeTutorial || (isStateHydrated && !userProfile)) && (
+                {(showWelcomeTutorial || (isStateHydrated && !userProfile && !onboardingDismissed)) && (
                     <OnboardingTutorial
-                        onComplete={() => completeWelcomeTutorial()}
-                        onSkip={skipWelcomeTutorial}
+                        onComplete={() => { setOnboardingDismissed(true); completeWelcomeTutorial(); }}
+                        onSkip={() => { setOnboardingDismissed(true); skipWelcomeTutorial(); }}
                         onActivateSharky={() => toggleAddon('sharkyMascot')}
                         onCreateProfile={(name, avatar) => setUserProfile({ name, avatar })}
                         hasProfile={!!userProfile}
