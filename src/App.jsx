@@ -1837,16 +1837,16 @@ const readerLoader = (label = 'Preparando lector...') => (
                                     </div>
                                 </div>
 
-                                <div className="mt-4 grid grid-cols-4 gap-3">
+                                <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                                     {[
                                         { label: 'Detectados', value: folderImportOverlay.total || folderImportOverlay.discovered || 0 },
                                         { label: 'Importados', value: folderImportOverlay.imported || 0 },
                                         { label: 'Listos', value: folderImportOverlay.metadataProcessed || 0 },
                                         { label: 'Omitidos', value: (folderImportOverlay.skippedDuplicates || 0) + (folderImportOverlay.failedCount || 0) },
                                     ].map(stat => (
-                                        <div key={stat.label} className="rounded-2xl border bg-black/5 dark:bg-white/[0.04] px-3 py-3" style={{ borderColor: 'var(--border-color)' }}>
-                                            <p className="text-[10px] font-black uppercase tracking-[0.2em] opacity-40">{stat.label}</p>
-                                            <p className="mt-2 text-lg font-black">{stat.value}</p>
+                                        <div key={stat.label} className="min-w-0 rounded-2xl border bg-black/5 dark:bg-white/[0.04] px-3 py-2.5" style={{ borderColor: 'var(--border-color)' }}>
+                                            <p className="truncate text-[10px] font-bold uppercase tracking-wider opacity-45" title={stat.label}>{stat.label}</p>
+                                            <p className="mt-1.5 text-lg font-black tabular-nums">{stat.value}</p>
                                         </div>
                                     ))}
                                 </div>

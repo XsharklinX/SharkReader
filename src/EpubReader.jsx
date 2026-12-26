@@ -238,9 +238,6 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
             scheduleReaderTimeout,
             pushHistory,
         });
-        const [showChapterHint, setShowChapterHint] = useState(false);
-        const prevChapterRef = useRef(null);
-        const chapterHintTimerRef = useRef(null);
         // Anuncio para lectores de pantalla — cambia de página/capítulo es
         // invisible sin ver la pantalla; esta región aria-live lo dice en voz.
         const [readerAnnouncement, setReaderAnnouncement] = useState('');
@@ -370,7 +367,6 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
 
         // Cleanup reader timers on unmount
         useEffect(() => () => {
-            clearTimeout(chapterHintTimerRef.current);
             readerTimeoutsRef.current.forEach(timer => clearTimeout(timer));
             readerTimeoutsRef.current.clear();
         }, []);
@@ -983,12 +979,6 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                             }
                             if (ch) {
                                 setCurrentChapterTitle(ch);
-                                if (prevChapterRef.current !== null && prevChapterRef.current !== ch) {
-                                    setShowChapterHint(true);
-                                    clearTimeout(chapterHintTimerRef.current);
-                                    chapterHintTimerRef.current = setTimeout(() => setShowChapterHint(false), 6000);
-                                }
-                                prevChapterRef.current = ch;
                             }
                             const pageBit = (displayed && displayed.total > 0) ? `Página ${displayed.page || 0} de ${displayed.total || 0}` : '';
                             setReaderAnnouncement([pageBit, ch].filter(Boolean).join(' — '));
@@ -2101,22 +2091,6 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                     {/* Anuncio para lectores de pantalla: página/capítulo actual —
                         invisible en pantalla, solo lo escucha un lector de pantalla. */}
                     <div className="sr-only" role="status" aria-live="polite">{readerAnnouncement}</div>
-
-                    {/* Aviso de capítulo nuevo — discreto y auto-ocultable, orienta sin
-                        interrumpir la lectura en modo continuo. El estado ya existía
-                        (showChapterHint se disparaba en 'relocated') pero nunca se
-                        renderizaba nada con él. */}
-                    {showChapterHint && currentChapterTitle && !(showTtsPanel || showFontMenu || showToc || showBrightness || showAutoScrollPanel || showAnnotateMenu || showMoreMenu) && (
-                        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 pointer-events-none fade-in" role="status" aria-live="polite">
-                            <div className="flex items-center gap-2.5 rounded-full border px-4 py-2 shadow-xl backdrop-blur-xl"
-                                style={{ backgroundColor: 'color-mix(in srgb, var(--surface-bg) 92%, transparent)', borderColor: 'var(--border-color)' }}>
-                                <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: 'color-mix(in srgb, var(--highlight) 18%, transparent)', color: 'var(--highlight)' }}>
-                                    <svg width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M13 7l5 5-5 5M6 7l5 5-5 5" /></svg>
-                                </span>
-                                <span className="min-w-0 truncate text-xs font-bold" style={{ color: 'var(--text-color)' }}>{currentChapterTitle}</span>
-                            </div>
-                        </div>
-                    )}
 
                     {ttsNotice && (
                         <div role="status" className="absolute top-16 left-1/2 -translate-x-1/2 z-40 pointer-events-none fade-in px-4 py-2 rounded-full text-xs font-bold text-white shadow-lg"
