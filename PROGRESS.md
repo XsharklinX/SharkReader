@@ -16,6 +16,7 @@ Catálogo: https://claude.ai/artifact/AL544JqThMyAFddjAWtbjm
 ## Sin arreglo
 - PDF con títulos de letras espaciadas («T E M A 3»): pdf.js ya da un espacio igual entre letras que entre palabras; no hay forma fiable de juntarlas. Se leen letra a letra.
 
-## Falta
-1. Revisión Opus antes de la build; changelog y notas ES/EN cuando David pida la 3.6.2.
-2. En su PC: asociación de archivos real tras instalar (doble clic en un .epub), voces y palabra iluminada dentro de Electron.
+## Estado 3.6.2
+1. ✅ Versión actualizada a `3.6.2` en `package.json` y notas ES/EN listas en `CHANGELOG.md`.
+2. ✅ Modularización Fase 1, buscador en Ajustes Fase 2, fix de onboarding, 412 tests unitarios + 3 pruebas E2E Playwright sobre Electron + CI y Pages en verde en GitHub.
+3. Pendiente cuando David lo indique: generar build final (`pnpm build`) y probar en Windows real la asociación de archivos tras instalar (doble clic en un `.epub`).

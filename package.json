@@ -1,6 +1,6 @@
 {
   "name": "sharkreader",
-  "version": "3.6.1",
+  "version": "3.6.2",
   "description": "Lector de EPUB y PDF local-first con IA, anotaciones, analíticas y workshop de addons",
   "main": "main.js",
   "author": "David Bonilla",
