@@ -3151,7 +3151,7 @@ dependencies = [
 
 [[package]]
 name = "sharkreader"
-version = "4.0.0-alpha.1"
+version = "4.0.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
