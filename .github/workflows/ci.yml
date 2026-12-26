@@ -30,3 +30,6 @@ jobs:
 
       - name: Build renderer
         run: pnpm build:renderer
+
+      - name: Run Playwright Electron E2E tests
+        run: pnpm test:e2e

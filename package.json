@@ -15,7 +15,8 @@
     "build": "pnpm build:renderer && electron-builder --win nsis portable",
     "release": "pnpm build:renderer && electron-builder --win nsis portable --publish always",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e": "playwright test"
   },
   "build": {
     "appId": "com.sharkreader.app",
@@ -63,14 +64,54 @@
       ]
     },
     "fileAssociations": [
-        { "ext": "epub", "name": "Libro EPUB", "description": "Libro EPUB", "role": "Viewer" },
-        { "ext": "pdf", "name": "Documento PDF", "description": "Documento PDF", "role": "Viewer" },
-        { "ext": "mobi", "name": "Libro MOBI", "description": "Libro MOBI", "role": "Viewer" },
-        { "ext": "azw3", "name": "Libro Kindle (AZW3)", "description": "Libro Kindle (AZW3)", "role": "Viewer" },
-        { "ext": "azw", "name": "Libro Kindle (AZW)", "description": "Libro Kindle (AZW)", "role": "Viewer" },
-        { "ext": "fb2", "name": "Libro FB2", "description": "Libro FB2", "role": "Viewer" },
-        { "ext": "cbz", "name": "Cómic CBZ", "description": "Cómic CBZ", "role": "Viewer" },
-        { "ext": "cbr", "name": "Cómic CBR", "description": "Cómic CBR", "role": "Viewer" }
+      {
+        "ext": "epub",
+        "name": "Libro EPUB",
+        "description": "Libro EPUB",
+        "role": "Viewer"
+      },
+      {
+        "ext": "pdf",
+        "name": "Documento PDF",
+        "description": "Documento PDF",
+        "role": "Viewer"
+      },
+      {
+        "ext": "mobi",
+        "name": "Libro MOBI",
+        "description": "Libro MOBI",
+        "role": "Viewer"
+      },
+      {
+        "ext": "azw3",
+        "name": "Libro Kindle (AZW3)",
+        "description": "Libro Kindle (AZW3)",
+        "role": "Viewer"
+      },
+      {
+        "ext": "azw",
+        "name": "Libro Kindle (AZW)",
+        "description": "Libro Kindle (AZW)",
+        "role": "Viewer"
+      },
+      {
+        "ext": "fb2",
+        "name": "Libro FB2",
+        "description": "Libro FB2",
+        "role": "Viewer"
+      },
+      {
+        "ext": "cbz",
+        "name": "Cómic CBZ",
+        "description": "Cómic CBZ",
+        "role": "Viewer"
+      },
+      {
+        "ext": "cbr",
+        "name": "Cómic CBR",
+        "description": "Cómic CBR",
+        "role": "Viewer"
+      }
     ],
     "nsis": {
       "oneClick": false,
@@ -89,6 +130,7 @@
   },
   "keywords": [],
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@vitejs/plugin-react": "^6.0.1",
     "autoprefixer": "^10.5.0",
     "electron": "^41.1.1",

@@ -63,8 +63,13 @@ function flushPendingOpenFiles() {
     pendingOpenFiles.clear();
 }
 
+// Isolated userData for E2E QA runs (never touches real user library)
+if (process.env.SHARKREADER_USER_DATA) {
+    app.setPath('userData', process.env.SHARKREADER_USER_DATA);
+}
+
 // Single-instance: si ya hay una ventana abierta, enfócarla y enviarle el archivo
-const gotLock = app.requestSingleInstanceLock();
+const gotLock = process.env.SHARKREADER_E2E === '1' ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
     app.quit();
 } else {

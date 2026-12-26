@@ -4,3 +4,7 @@ dist-renderer/
 *.log
 .DS_Store
 Thumbs.db
+
+# Playwright E2E
+test-results/
+playwright-report/
