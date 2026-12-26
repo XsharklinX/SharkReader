@@ -3,6 +3,7 @@ import { buildPortableBackup, mergeBackupData } from '../backupMerge';
 import { validateBackupData } from '../backupValidation';
 import { migrateBackupToLatest } from '../backupMigrations';
 import { stripBookAssetsForSync } from '../bookModel';
+import { getPlatformAPI } from '../platformBridge';
 
 /**
  * Lo que el móvil pide por la red de casa. Ver `lanSync.js` en la raíz.
@@ -81,7 +82,7 @@ export function useLanSync(estado) {
     ref.current = estado;
 
     useEffect(() => {
-        const api = typeof window !== 'undefined' ? window.electronAPI : null;
+        const api = typeof window !== 'undefined' ? getPlatformAPI() : null;
         if (!api?.onLanSyncRequest) return undefined;
 
         const suscripcion = api.onLanSyncRequest(async ({ id, tipo, cuerpo }) => {

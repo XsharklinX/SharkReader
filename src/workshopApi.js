@@ -1,9 +1,10 @@
+import { getPlatformAPI } from './platformBridge';
 // API interna mínima para addons del Workshop — evita que la lógica de cada
-// addon dependa directamente de window.electronAPI o de los setters de App.jsx.
+// addon dependa directamente de getPlatformAPI() o de los setters de App.jsx.
 // Namespaces: reader, library, storage, audio, notifications, sharky.
 
 export function createWorkshopApi({ openBook, showNoticeToast, setStats }) {
-    const electron = () => (typeof window !== 'undefined' ? window.electronAPI : undefined);
+    const electron = () => (typeof window !== 'undefined' ? getPlatformAPI() : undefined);
 
     return {
         reader: {

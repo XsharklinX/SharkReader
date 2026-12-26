@@ -78,6 +78,7 @@ import { useLinkedLibrary } from './hooks/useLinkedLibrary';
 import { isLinkedBook, ignoreLinkedPaths } from './linkedLibrary';
 import BookFinishedCard from './BookFinishedCard';
 import { finishSummary, BOOK_END_EVENT } from './bookFinish';
+import { getPlatformAPI } from './platformBridge';
 
 const EpubReader = lazy(() => import('./EpubReader'));
 const PdfReader = lazy(() => import('./PdfReader'));
@@ -1369,22 +1370,22 @@ const readerLoader = (label = 'Preparando lector...') => (
         }, [addonConfig.sharkyMascot, aiApiKey, aiProvider, updateAddonConfig]);
 
         const pickAddonFolder = useCallback(async (addonId, key = 'folder') => {
-            if (!window.electronAPI?.pickFolder) {
+            if (!getPlatformAPI()?.pickFolder) {
                 showNoticeToast('Selector de carpeta no disponible.', 'warning');
                 return;
             }
-            const folder = await window.electronAPI.pickFolder();
+            const folder = await getPlatformAPI().pickFolder();
             if (!folder) return;
             updateAddonConfig(addonId, { [key]: folder });
         }, [showNoticeToast, updateAddonConfig]);
 
         const browseExternalCatalogUrl = useCallback(async (url, options = {}) => {
-            if (!window.electronAPI?.fetchExternalCatalog) {
+            if (!getPlatformAPI()?.fetchExternalCatalog) {
                 setExternalCatalogState({ loading: false, error: 'Integracion externa no disponible en este entorno.', catalog: null, importingId: null });
                 return;
             }
             setExternalCatalogState(prev => ({ ...prev, loading: true, error: '', importingId: null }));
-            const result = await window.electronAPI.fetchExternalCatalog(url, {
+            const result = await getPlatformAPI().fetchExternalCatalog(url, {
                 allowPrivateNetwork: !!options.allowPrivateNetwork,
             });
             if (!result?.ok) {
@@ -1452,7 +1453,7 @@ const readerLoader = (label = 'Preparando lector...') => (
 
         // API interna mínima que exponemos a los addons (reader/library/storage/
         // audio/notifications/sharky) — evita que su lógica dependa directamente
-        // de window.electronAPI o de los setters internos de App.jsx.
+        // de getPlatformAPI() o de los setters internos de App.jsx.
         const workshopApi = useMemo(
             () => createWorkshopApi({ openBook, showNoticeToast, setStats }),
             [openBook, showNoticeToast]
@@ -1501,18 +1502,18 @@ const readerLoader = (label = 'Preparando lector...') => (
         const trayActionRef = useRef({ lastReadId: null, openBook: null });
         useEffect(() => {
             trayActionRef.current = { lastReadId, openBook };
-            if (!window.electronAPI?.updateTrayInfo) return;
+            if (!getPlatformAPI()?.updateTrayInfo) return;
             const lastBook = books.find(b => b.id === lastReadId);
-            window.electronAPI.updateTrayInfo({ lastBookName: lastBook?.name || null });
+            getPlatformAPI().updateTrayInfo({ lastBookName: lastBook?.name || null });
         }, [lastReadId, books, openBook]);
 
         useEffect(() => {
-            if (!window.electronAPI?.onTrayContinueReading) return;
-            const subscription = window.electronAPI.onTrayContinueReading(() => {
+            if (!getPlatformAPI()?.onTrayContinueReading) return;
+            const subscription = getPlatformAPI().onTrayContinueReading(() => {
                 const { lastReadId: id, openBook: open } = trayActionRef.current;
                 if (id && open) open(id);
             });
-            return () => window.electronAPI.offTrayContinueReading?.(subscription);
+            return () => getPlatformAPI().offTrayContinueReading?.(subscription);
         }, []);
 
         const persistEpubReaderPreferences = useCallback((bookId, readerPreferences) => {
@@ -1531,10 +1532,10 @@ const readerLoader = (label = 'Preparando lector...') => (
 
         // ── v3.5: OpenLibrary metadata fetch ───────────────────────────────────
         const fetchOpenLibraryMeta = useCallback(async (book) => {
-            if (!window.electronAPI?.fetchOpenLibrary) return;
+            if (!getPlatformAPI()?.fetchOpenLibrary) return;
             showNoticeToast('Buscando en OpenLibrary…', 'info');
             try {
-                const result = await window.electronAPI.fetchOpenLibrary({ title: book.name, author: book.author });
+                const result = await getPlatformAPI().fetchOpenLibrary({ title: book.name, author: book.author });
                 if (!result) { showNoticeToast('No se encontró información para este libro.', 'warning'); return; }
                 const now = Date.now();
                 setBooks(prev => prev.map(b => b.id !== book.id ? b : {

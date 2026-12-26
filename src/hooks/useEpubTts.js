@@ -6,6 +6,7 @@ import { splitDialogue, splitDialogueWithin } from '../ttsDialogue';
 import { createDomWordFinder, startWordSync } from '../ttsWords';
 import { addDiagnosticEntry } from '../diagnostics';
 import { ttsBridge } from '../ttsBridge';
+import { getPlatformAPI } from '../platformBridge';
 
 const TTS_BLOCK_SELECTOR = 'p,h1,h2,h3,h4,h5,h6,li,blockquote';
 const TTS_CHUNK_MAX_LEN = 200;
@@ -310,14 +311,14 @@ export function useEpubTts({
     const fetchNeuralAudio = useCallback((index) => {
         const chunk = ttsQueueRef.current[index];
         const text = (chunk?.text || '').trim();
-        if (!text || !window.electronAPI?.synthesizeNeuralTts) return Promise.resolve(null);
+        if (!text || !getPlatformAPI()?.synthesizeNeuralTts) return Promise.resolve(null);
         const cache = ttsAudioCacheRef.current;
         if (!cache.has(index)) {
             const pct = Math.round((ttsRateRef.current - 1) * 100);
             const voice = chunk.role === 'dialogue' && ttsDialogueOnRef.current
                 ? ttsDialogueVoiceRef.current
                 : ttsNeuralVoiceRef.current;
-            cache.set(index, window.electronAPI.synthesizeNeuralTts({
+            cache.set(index, getPlatformAPI().synthesizeNeuralTts({
                 text,
                 voice,
                 rate: `${pct >= 0 ? '+' : ''}${pct}%`,
@@ -426,7 +427,7 @@ export function useEpubTts({
             window.speechSynthesis.speak(utt);
         };
 
-        if (ttsEngineRef.current === 'neural' && !ttsNeuralDownRef.current && window.electronAPI?.synthesizeNeuralTts) {
+        if (ttsEngineRef.current === 'neural' && !ttsNeuralDownRef.current && getPlatformAPI()?.synthesizeNeuralTts) {
             fetchNeuralAudio(index).then(data => {
                 if (!ttsActiveRef.current || ttsIndexRef.current !== index) return;
                 if (!data) {

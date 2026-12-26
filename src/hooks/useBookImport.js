@@ -11,13 +11,14 @@ import {
 import { buildNewBookRecord } from '../bookImportHelpers';
 import { IMPORT_PATTERN, convertForImport } from '../formats/importConvert';
 import { getLibraryFolder, isInsideFolder } from '../linkedLibrary';
+import { getPlatformAPI } from '../platformBridge';
 
 // B5: con una carpeta de biblioteca (que no sea de Calibre), lo que se importa
 // se copia allí y el libro queda enlazado al archivo, no guardado en la app.
 // Si la copia falla, el libro se guarda en la app como siempre.
 async function linkToLibraryFolder(books, originals) {
     const folder = getLibraryFolder();
-    const api = typeof window !== 'undefined' ? window.electronAPI : null;
+    const api = typeof window !== 'undefined' ? getPlatformAPI() : null;
     if (!folder?.path || folder.isCalibre || !api?.libraryAdd) return { books, failed: 0 };
     let failed = 0;
     const out = [];
@@ -90,8 +91,8 @@ export function useBookImport({
         if (entry.dataBase64 || entry.data) {
             return bookPayloadsToFiles([entry])[0] || null;
         }
-        if (!entry.path || !window.electronAPI?.readBookFile) return null;
-        const payload = await window.electronAPI.readBookFile(entry.path);
+        if (!entry.path || !getPlatformAPI()?.readBookFile) return null;
+        const payload = await getPlatformAPI().readBookFile(entry.path);
         if (payload?.__importError) {
             const err = new Error(describeImportErrorCode(payload.code));
             err.code = payload.code;
@@ -105,7 +106,7 @@ export function useBookImport({
     const beginFolderImportSession = useCallback((session, folderName = 'Carpeta') => {
         if (!session?.sessionId) return false;
         if (activeFolderImportIdRef.current && activeFolderImportIdRef.current !== session.sessionId) {
-            window.electronAPI?.cancelFolderImport?.(session.sessionId).catch(() => {});
+            getPlatformAPI()?.cancelFolderImport?.(session.sessionId).catch(() => {});
             return false;
         }
         activeFolderImportIdRef.current = session.sessionId;
@@ -364,8 +365,8 @@ export function useBookImport({
         activeFolderImportIdRef.current = null;
         clearTimeout(overlayDismissTimerRef.current);
         overlayDismissTimerRef.current = null;
-        if (sessionId && window.electronAPI?.cancelFolderImport) {
-            window.electronAPI.cancelFolderImport(sessionId).catch(() => {});
+        if (sessionId && getPlatformAPI()?.cancelFolderImport) {
+            getPlatformAPI().cancelFolderImport(sessionId).catch(() => {});
         }
     }, []);
 
@@ -493,9 +494,9 @@ export function useBookImport({
             isCancelling: false,
         } : prev);
 
-        if (window.electronAPI?.cancelFolderImport) {
+        if (getPlatformAPI()?.cancelFolderImport) {
             try {
-                await window.electronAPI.cancelFolderImport(sessionId);
+                await getPlatformAPI().cancelFolderImport(sessionId);
             } catch (error) {
                 console.warn('[SharkReader] No se pudo cancelar la importacion en main process:', error);
             }
@@ -577,7 +578,7 @@ export function useBookImport({
 
     // Folder import progress IPC handlers
     useEffect(() => {
-        if (!window.electronAPI?.onFolderImportProgress) return;
+        if (!getPlatformAPI()?.onFolderImportProgress) return;
 
         const handleProgress = (payload) => {
             if (!payload?.sessionId) return;
@@ -657,20 +658,20 @@ export function useBookImport({
             });
         };
 
-        const progressSubscription = window.electronAPI.onFolderImportProgress(handleProgress);
-        const batchSubscription = window.electronAPI.onFolderImportBatch(handleBatch);
-        const doneSubscription = window.electronAPI.onFolderImportDone(handleDone);
+        const progressSubscription = getPlatformAPI().onFolderImportProgress(handleProgress);
+        const batchSubscription = getPlatformAPI().onFolderImportBatch(handleBatch);
+        const doneSubscription = getPlatformAPI().onFolderImportDone(handleDone);
 
         return () => {
-            window.electronAPI.offFolderImportProgress(progressSubscription);
-            window.electronAPI.offFolderImportBatch(batchSubscription);
-            window.electronAPI.offFolderImportDone(doneSubscription);
+            getPlatformAPI().offFolderImportProgress(progressSubscription);
+            getPlatformAPI().offFolderImportBatch(batchSubscription);
+            getPlatformAPI().offFolderImportDone(doneSubscription);
         };
     }, [finishFolderImportOverlay, pumpFolderImportQueue]);
 
     // Open file from Electron file association (Windows "open with")
     useEffect(() => {
-        if (!window.electronAPI) return;
+        if (!getPlatformAPI()) return;
         // B1 — abierto con doble clic desde el Explorador: si el libro no estaba, se
         // añade; en los dos casos se abre en una pestaña.
         const openFiles = async (files) => {
@@ -689,8 +690,8 @@ export function useBookImport({
         const handler = async (filePath) => {
             if (!filePath) return;
             try {
-                if (window.electronAPI?.readBookFile) {
-                    const payload = await window.electronAPI.readBookFile(filePath);
+                if (getPlatformAPI()?.readBookFile) {
+                    const payload = await getPlatformAPI().readBookFile(filePath);
                     if (payload?.__importError) {
                         showNoticeToast('No se pudo abrir ese archivo: puede que se haya movido o que esté dañado.', 'warning');
                         return;
@@ -711,9 +712,9 @@ export function useBookImport({
                 console.error('[SharkReader] Error abriendo archivo desde IPC:', e);
             }
         };
-        const subscription = window.electronAPI.onOpenFile(handler);
-        window.electronAPI.rendererReady?.().catch(() => {});
-        return () => window.electronAPI.offOpenFile(subscription);
+        const subscription = getPlatformAPI().onOpenFile(handler);
+        getPlatformAPI().rendererReady?.().catch(() => {});
+        return () => getPlatformAPI().offOpenFile(subscription);
     }, [processFiles, bookPayloadsToFiles, showNoticeToast, booksRef, openFromSystemRef]);
 
     const handleDragOver = useCallback((e) => {
@@ -733,8 +734,8 @@ export function useBookImport({
     }, [processFiles, view]);
 
     const openFilePicker = useCallback(async () => {
-        if (window.electronAPI?.pickBookFiles) {
-            const payloads = await window.electronAPI.pickBookFiles();
+        if (getPlatformAPI()?.pickBookFiles) {
+            const payloads = await getPlatformAPI().pickBookFiles();
             const files = bookPayloadsToFiles(payloads);
             if (files.length) await processFiles(files);
             return;
@@ -745,15 +746,15 @@ export function useBookImport({
     }, [bookPayloadsToFiles, fileInputRef, processFiles]);
 
     const openFolderPicker = useCallback(async () => {
-        if (window.electronAPI?.startFolderImport) {
-            const session = await window.electronAPI.startFolderImport();
+        if (getPlatformAPI()?.startFolderImport) {
+            const session = await getPlatformAPI().startFolderImport();
             if (session?.sessionId && !beginFolderImportSession(session)) {
                 showNoticeToast('Ya hay una importación en curso.', 'warning');
             }
             return;
         }
-        if (window.electronAPI?.pickBookFolder) {
-            const payloads = await window.electronAPI.pickBookFolder();
+        if (getPlatformAPI()?.pickBookFolder) {
+            const payloads = await getPlatformAPI().pickBookFolder();
             const files = bookPayloadsToFiles(payloads);
             if (files.length) await processFiles(files);
             return;
@@ -778,11 +779,11 @@ export function useBookImport({
     }, [fileInputRef, folderInputRef, processFiles, showNoticeToast, t.importFailed]);
 
     const importExternalCatalogEntry = useCallback(async (entry) => {
-        if (!entry?.downloadUrl || !window.electronAPI?.downloadExternalBook) return;
+        if (!entry?.downloadUrl || !getPlatformAPI()?.downloadExternalBook) return;
         const confirmed = window.confirm(`Importar "${entry.title}" desde esta fuente externa?\n\nSharkReader no valida derechos de autor. Importa solo contenido propio, publico o autorizado.`);
         if (!confirmed) return;
         setExternalCatalogState(prev => ({ ...prev, importingId: entry.id, error: '' }));
-        const result = await window.electronAPI.downloadExternalBook(entry.downloadUrl, entry.title, {
+        const result = await getPlatformAPI().downloadExternalBook(entry.downloadUrl, entry.title, {
             allowPrivateNetwork: !!externalCatalogState.catalog?.allowPrivateNetwork,
         });
         if (!result?.ok || !result.payload) {

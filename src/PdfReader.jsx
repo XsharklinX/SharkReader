@@ -20,6 +20,7 @@ import { crearFuentePdf } from './pdfFuente';
 import { crearOcrEscritorio, ocrDisponible } from './pdfOcr';
 import { cajaDeContenido, unirCajas, recorteRelativo } from './pdfCrop';
 import { tieneTexto } from './pdfReflow';
+import { getPlatformAPI } from './platformBridge';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
 
@@ -863,12 +864,12 @@ const PdfReader = ({
     const fetchNeuralAudio = useCallback((index) => {
         const chunk = ttsQueueRef.current[index];
         const text = (chunk?.text || '').trim();
-        if (!text || !window.electronAPI?.synthesizeNeuralTts) return Promise.resolve(null);
+        if (!text || !getPlatformAPI()?.synthesizeNeuralTts) return Promise.resolve(null);
         const cache = ttsAudioCacheRef.current;
         if (!cache.has(index)) {
             const pct = Math.round((ttsRateRef.current - 1) * 100);
             const voice = chunk.role === 'dialogue' && ttsDialogueOnRef.current ? ttsDialogueVoiceRef.current : ttsNeuralVoiceRef.current;
-            cache.set(index, window.electronAPI.synthesizeNeuralTts({
+            cache.set(index, getPlatformAPI().synthesizeNeuralTts({
                 text,
                 voice,
                 rate: `${pct >= 0 ? '+' : ''}${pct}%`,
@@ -948,7 +949,7 @@ const PdfReader = ({
         };
 
         // ── Motor neuronal (Edge, requiere internet) ──
-        if (ttsEngineRef.current === 'neural' && !ttsNeuralDownRef.current && window.electronAPI?.synthesizeNeuralTts) {
+        if (ttsEngineRef.current === 'neural' && !ttsNeuralDownRef.current && getPlatformAPI()?.synthesizeNeuralTts) {
             fetchNeuralAudio(index).then(data => {
                 if (!ttsActiveRef.current || ttsIndexRef.current !== index) return;
                 if (!data) {

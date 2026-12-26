@@ -9,6 +9,7 @@ import LanSyncSection from './LanSyncSection';
 import LibraryFolderSection from './LibraryFolderSection';
 import { useAppUpdate } from './hooks/useAppUpdate';
 import { searchSettings } from './settingsSearch';
+import { getPlatformAPI } from './platformBridge';
 
 const ACCENT_PRESETS = [
     { name: 'Cielo', value: '#0ea5e9', topbar: '#0284c7' },
@@ -90,7 +91,7 @@ const SettingsPanel = ({
     const assocStatusTimerRef = useRef(null);
 
     useEffect(() => {
-        window.electronAPI?.getAppVersion?.().then(v => setAppVersion(v)).catch(() => {});
+        getPlatformAPI()?.getAppVersion?.().then(v => setAppVersion(v)).catch(() => {});
     }, []);
 
     const showAssocStatus = (value, ms = 0) => {
@@ -350,7 +351,7 @@ const SettingsPanel = ({
                         <div className="space-y-6">
                             <LibraryFolderSection linkedLibrary={linkedLibrary} />
                             <LanSyncSection />
-                            {typeof window !== 'undefined' && window.electronAPI && (
+                            {typeof window !== 'undefined' && getPlatformAPI() && (
                                 <section>
                                     <label className="mb-1 block pl-1 text-xs font-black uppercase tracking-widest opacity-50">Sync de progreso local</label>
                                     <p className="mb-3 px-1 text-xs opacity-50">Guarda tu progreso en una carpeta propia como OneDrive o Dropbox.</p>
@@ -363,7 +364,7 @@ const SettingsPanel = ({
                                     )}
                                     <button onClick={async () => {
                                         try {
-                                            const folder = await window.electronAPI.pickFolder();
+                                            const folder = await getPlatformAPI().pickFolder();
                                             if (folder) { setSyncFolder(folder); showAssocStatus('sync_ok', 2500); }
                                         } catch {
                                             showAssocStatus('sync_err');
@@ -376,7 +377,7 @@ const SettingsPanel = ({
                                 </section>
                             )}
 
-                            {typeof window !== 'undefined' && window.electronAPI?.webdavTestConnection && (
+                            {typeof window !== 'undefined' && getPlatformAPI()?.webdavTestConnection && (
                                 <section>
                                     <label className="mb-1 block pl-1 text-xs font-black uppercase tracking-widest opacity-50">Sync WebDAV</label>
                                     <p className="mb-3 px-1 text-xs opacity-50">Alternativa sin terceros: sincroniza con tu propio Nextcloud, ownCloud o cualquier servidor WebDAV (puede estar en tu red local).</p>
@@ -407,7 +408,7 @@ const SettingsPanel = ({
                                             if (!webdavDraft.url.trim()) return;
                                             setWebdavTesting(true);
                                             setWebdavStatus('');
-                                            const result = await window.electronAPI.webdavTestConnection(webdavDraft).catch(err => ({ ok: false, msg: err?.message }));
+                                            const result = await getPlatformAPI().webdavTestConnection(webdavDraft).catch(err => ({ ok: false, msg: err?.message }));
                                             setWebdavTesting(false);
                                             if (result?.ok) {
                                                 setWebdavConfig({ ...webdavDraft });
@@ -685,13 +686,13 @@ const SettingsPanel = ({
                                 )}
                             </section>
 
-                            {typeof window !== 'undefined' && window.electronAPI && (
+                            {typeof window !== 'undefined' && getPlatformAPI() && (
                                 <section>
                                     <label className="mb-3 block pl-1 text-xs font-black uppercase tracking-widest opacity-50">Asociación de archivos</label>
                                     <div className="flex gap-2">
                                         <button onClick={async () => {
                                             try {
-                                                const result = await window.electronAPI.registerFileAssociations();
+                                                const result = await getPlatformAPI().registerFileAssociations();
                                                 setAssocStatus(result.ok ? 'Registrado' : `Error: ${result.msg}`);
                                             } catch (error) {
                                                 setAssocStatus(`Error: ${error.message}`);
@@ -701,7 +702,7 @@ const SettingsPanel = ({
                                         </button>
                                         <button onClick={async () => {
                                             try {
-                                                await window.electronAPI.removeFileAssociations();
+                                                await getPlatformAPI().removeFileAssociations();
                                                 setAssocStatus('Eliminado');
                                             } catch (error) {
                                                 setAssocStatus(`Error: ${error.message}`);

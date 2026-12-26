@@ -5,6 +5,7 @@
 // al abrirlo. La carpeta se vuelve a mirar al arrancar y con «Volver a mirar».
 import { buildBookColor } from './bookModel';
 import { convertForImport } from './formats/importConvert';
+import { getPlatformAPI } from './platformBridge';
 
 const FOLDER_KEY = 'sr_library_folder';
 const IGNORED_KEY = 'sr_library_ignored';
@@ -300,7 +301,7 @@ export const forgetRecentLinkedFiles = (paths = null) => {
  * @param {object} opts
  * @param {string} opts.root
  * @param {Array} opts.books la biblioteca actual
- * @param {object} opts.api window.electronAPI
+ * @param {object} opts.api getPlatformAPI()
  * @param {(books: Array) => Promise<void>|void} opts.onAdded
  * @param {(entry: object, book: object) => Promise<object|null>} [opts.enrich] datos extra (formatos que hay que leer)
  * @param {(key: object) => string} opts.titleKeyOf clave de duplicados por título
