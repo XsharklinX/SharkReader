@@ -64,7 +64,7 @@ async function waitForCdp(url, timeoutMs = 15000) {
         console.log('PAGE ERRORS:', pageErrors);
 
         if (!result.hasTauri) throw new Error('window.__TAURI__ not present');
-        if (result.version !== '4.0.0-alpha.1') throw new Error(`Unexpected version: ${result.version}`);
+        if (result.version !== '4.0.0') throw new Error(`Unexpected version: ${result.version}`);
         if (result.rootChildren === 0) throw new Error('#root did not mount');
         if (result.ttsAudioBytes < 1000) throw new Error(`Edge Neural TTS failed: audioBytes=${result.ttsAudioBytes}`);
         if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join('; ')}`);

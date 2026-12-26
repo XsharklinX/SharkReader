@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SharkReader",
-  "version": "4.0.0-alpha.1",
+  "version": "4.0.0",
   "identifier": "com.sharkreader.app",
   "build": {
     "beforeDevCommand": "vite --host 127.0.0.1 --port 5173",

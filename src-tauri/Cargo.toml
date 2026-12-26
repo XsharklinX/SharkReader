@@ -1,6 +1,6 @@
 [package]
 name = "sharkreader"
-version = "4.0.0-alpha.1"
+version = "4.0.0"
 description = "SharkReader — Local-first EPUB, PDF & Comic Reader (Tauri v2)"
 authors = ["David Bonilla"]
 license = "ISC"

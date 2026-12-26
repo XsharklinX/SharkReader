@@ -11,3 +11,4 @@ playwright-report/
 
 # Tauri v2 build outputs
 src-tauri/target/
+release/
