@@ -136,6 +136,7 @@ function createTauriAdapter() {
         getUpdateStatus: () => invoke('update_get_status'),
         openUpdatePage: () => invoke('update_open_page'),
         offUpdateStatus: unsubscribe,
+        checkElectronMigration: () => invoke('check_electron_migration'),
     };
 }
 

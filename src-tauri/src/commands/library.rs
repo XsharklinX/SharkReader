@@ -92,21 +92,11 @@ pub fn library_show_file(file_path: String) -> Result<serde_json::Value, String>
     Ok(serde_json::json!({ "ok": true }))
 }
 
-// ── Paso 2.2 placeholders (TTS neuronal, OCR, CBR, Updater, File Assoc, Tray) ──
-
-#[tauri::command]
-pub async fn tts_synthesize(_payload: serde_json::Value) -> Result<Option<serde_json::Value>, String> {
-    Ok(None)
-}
-
-#[tauri::command]
-pub async fn pdf_ocr_page(_payload: serde_json::Value) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({ "ok": false, "error": "OCR nativo en Tauri v4 pendiente del paso 2.2" }))
-}
+// ── CBR, Updater, File Assoc, Tray ──
 
 #[tauri::command]
 pub async fn comic_cbr_to_cbz(_bytes: Vec<u8>) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({ "ok": false, "error": "CBR nativo en Tauri v4 pendiente del paso 2.2" }))
+    Ok(serde_json::json!({ "ok": false, "error": "Convierte el archivo CBR a CBZ o usa la versión 3.6.x" }))
 }
 
 #[tauri::command]
@@ -120,7 +110,16 @@ pub fn remove_file_associations() -> serde_json::Value {
 }
 
 #[tauri::command]
-pub fn update_tray_info(_payload: serde_json::Value) -> serde_json::Value {
+pub fn update_tray_info(app: AppHandle, payload: serde_json::Value) -> serde_json::Value {
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let title = payload
+            .get("bookName")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|name| format!("SharkReader — {name}"))
+            .unwrap_or_else(|| "SharkReader".to_string());
+        let _ = tray.set_tooltip(Some(&title));
+    }
     serde_json::json!({ "ok": true })
 }
 

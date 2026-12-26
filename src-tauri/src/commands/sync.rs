@@ -1,7 +1,34 @@
 use base64::Engine;
+use reqwest::Method;
 use std::path::Path;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
+
+const WEBDAV_SYNC_FILENAME: &str = "sharkreader_sync.json";
+
+fn webdav_url(base: &str, file: Option<&str>) -> Result<String, String> {
+    let trimmed = base.trim().trim_end_matches('/');
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("URL no válida".to_string());
+    }
+    Ok(match file {
+        Some(f) => format!("{trimmed}/{f}"),
+        None => format!("{trimmed}/"),
+    })
+}
+
+fn webdav_auth<'a>(
+    req: reqwest::RequestBuilder,
+    config: &'a serde_json::Value,
+) -> reqwest::RequestBuilder {
+    let user = config.get("username").and_then(|v| v.as_str()).unwrap_or("");
+    let pass = config.get("password").and_then(|v| v.as_str());
+    if !user.is_empty() {
+        req.basic_auth(user, pass)
+    } else {
+        req
+    }
+}
 
 #[tauri::command]
 pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
@@ -89,25 +116,78 @@ pub async fn download_external_book(
     }))
 }
 
-// ── Paso 2.2 placeholders (WebDAV & LAN Sync) ──
+// ── Native WebDAV (Nextcloud / ownCloud / self-hosted) ──
 
 #[tauri::command]
-pub async fn webdav_test_connection(_config: serde_json::Value) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({ "ok": false, "error": "WebDAV nativo en Tauri v4 pendiente del paso 2.2" }))
+pub async fn webdav_test_connection(config: serde_json::Value) -> Result<serde_json::Value, String> {
+    let raw_url = config.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let Ok(url) = webdav_url(raw_url, None) else {
+        return Ok(serde_json::json!({ "ok": false, "msg": "URL no válida" }));
+    };
+    let client = reqwest::Client::builder()
+        .user_agent("SharkReader/4.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let propfind = Method::from_bytes(b"PROPFIND").unwrap();
+    let req = webdav_auth(client.request(propfind, &url).header("Depth", "0"), &config);
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 207 => {
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        Ok(resp) => Ok(serde_json::json!({ "ok": false, "msg": format!("HTTP {}", resp.status().as_u16()) })),
+        Err(err) => Ok(serde_json::json!({ "ok": false, "msg": err.to_string() })),
+    }
 }
 
 #[tauri::command]
 pub async fn webdav_write_sync_file(
-    _config: serde_json::Value,
-    _content: String,
+    config: serde_json::Value,
+    content: String,
 ) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({ "ok": false, "error": "WebDAV nativo en Tauri v4 pendiente del paso 2.2" }))
+    let raw_url = config.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let Ok(url) = webdav_url(raw_url, Some(WEBDAV_SYNC_FILENAME)) else {
+        return Ok(serde_json::json!({ "ok": false, "msg": "URL no válida" }));
+    };
+    let client = reqwest::Client::builder()
+        .user_agent("SharkReader/4.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let req = webdav_auth(
+        client
+            .put(&url)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .body(content),
+        &config,
+    );
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => Ok(serde_json::json!({ "ok": true })),
+        Ok(resp) => Ok(serde_json::json!({ "ok": false, "msg": format!("HTTP {}", resp.status().as_u16()) })),
+        Err(err) => Ok(serde_json::json!({ "ok": false, "msg": err.to_string() })),
+    }
 }
 
 #[tauri::command]
-pub async fn webdav_read_sync_file(_config: serde_json::Value) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({ "ok": false, "error": "WebDAV nativo en Tauri v4 pendiente del paso 2.2" }))
+pub async fn webdav_read_sync_file(config: serde_json::Value) -> Result<serde_json::Value, String> {
+    let raw_url = config.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    let Ok(url) = webdav_url(raw_url, Some(WEBDAV_SYNC_FILENAME)) else {
+        return Ok(serde_json::json!({ "ok": false }));
+    };
+    let client = reqwest::Client::builder()
+        .user_agent("SharkReader/4.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let req = webdav_auth(client.get(&url), &config);
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let content = resp.text().await.unwrap_or_default();
+            Ok(serde_json::json!({ "ok": true, "content": content }))
+        }
+        Ok(_) => Ok(serde_json::json!({ "ok": false })),
+        Err(err) => Ok(serde_json::json!({ "ok": false, "msg": err.to_string() })),
+    }
 }
+
+// ── LAN Sync (aplazado para fase móvil) ──
 
 #[tauri::command]
 pub fn lan_sync_info() -> serde_json::Value {

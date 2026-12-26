@@ -2,6 +2,8 @@ mod commands;
 
 use commands::books::AppBridgeState;
 use std::sync::Mutex;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
 
 pub fn extract_book_arg(args: &[String]) -> Option<String> {
@@ -45,6 +47,40 @@ pub fn run() {
                 }
             }
         }))
+        .setup(|app| {
+            let show_i = MenuItem::with_id(app, "show", "Abrir SharkReader", true, None::<&str>)?;
+            let cont_i = MenuItem::with_id(app, "continue", "Continuar leyendo", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &cont_i, &quit_i])?;
+
+            let mut tray = TrayIconBuilder::with_id("main-tray")
+                .menu(&menu)
+                .tooltip("SharkReader")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "continue" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                        let _ = app.emit("tray-continue-reading", ());
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray = tray.icon(icon);
+            }
+            let _ = tray.build(app)?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::books::app_version,
             commands::books::renderer_ready,
@@ -74,8 +110,6 @@ pub fn run() {
             commands::library::library_read,
             commands::library::library_add,
             commands::library::library_show_file,
-            commands::library::tts_synthesize,
-            commands::library::pdf_ocr_page,
             commands::library::comic_cbr_to_cbz,
             commands::library::register_file_associations,
             commands::library::remove_file_associations,
@@ -84,6 +118,9 @@ pub fn run() {
             commands::library::quit_and_install_update,
             commands::library::update_get_status,
             commands::library::update_open_page,
+            commands::ocr::pdf_ocr_page,
+            commands::tts::tts_synthesize,
+            commands::migration::check_electron_migration,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SharkReader Tauri application");
