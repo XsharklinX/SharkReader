@@ -16,7 +16,10 @@
     "release": "pnpm build:renderer && electron-builder --win nsis portable --publish always",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "pnpm build:renderer && tauri build"
   },
   "build": {
     "appId": "com.sharkreader.app",
@@ -131,6 +134,7 @@
   "keywords": [],
   "devDependencies": {
     "@playwright/test": "^1.66.1",
+    "@tauri-apps/cli": "^2.13.1",
     "@vitejs/plugin-react": "^6.0.1",
     "autoprefixer": "^10.5.0",
     "electron": "^41.1.1",
