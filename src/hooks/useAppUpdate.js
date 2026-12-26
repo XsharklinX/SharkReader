@@ -2,11 +2,12 @@
 // El proceso principal recuerda el último estado, así que da igual cuándo se
 // monte quien lo enseña (el aviso de la biblioteca o Ajustes).
 import { useCallback, useEffect, useState } from 'react';
+import { getPlatformAPI } from '../platformBridge';
 
 const IDLE = { status: 'idle', info: null, portable: false, checkedAt: null };
 
 export function useAppUpdate() {
-    const api = typeof window !== 'undefined' ? window.electronAPI : null;
+    const api = typeof window !== 'undefined' ? getPlatformAPI() : null;
     const [state, setState] = useState(IDLE);
 
     useEffect(() => {

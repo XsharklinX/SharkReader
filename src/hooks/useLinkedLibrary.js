@@ -21,6 +21,7 @@ import {
     extOfPath,
     describeLinkedError,
 } from '../linkedLibrary';
+import { getPlatformAPI } from '../platformBridge';
 
 // Formatos sin metadatos que se puedan leer sin abrir el libro: se convierten
 // una vez, al encontrarlos, para sacar título, autor y portada.
@@ -84,7 +85,7 @@ export function useLinkedLibrary({
     const startupDoneRef = useRef(false);
     const loadingIdsRef = useRef(new Set());
     const failedIdsRef = useRef(new Set());
-    const hasBridge = typeof window !== 'undefined' && !!window.electronAPI?.libraryScan;
+    const hasBridge = typeof window !== 'undefined' && !!getPlatformAPI()?.libraryScan;
 
     const saveFolder = useCallback((value) => {
         setLibraryFolder(value);
@@ -130,7 +131,7 @@ export function useLinkedLibrary({
             const result = await syncLinkedLibrary({
                 root: current.path,
                 books: booksRef.current,
-                api: window.electronAPI,
+                api: getPlatformAPI(),
                 titleKeyOf: getBookTitleDedupKey,
                 unknownAuthorLabel: t?.unknownAuthor || 'Autor desconocido',
                 isManual: manual,
@@ -236,7 +237,7 @@ export function useLinkedLibrary({
         const sameFolder = !!previous && pathKey(previous.path) === pathKey(root);
         const outside = booksRef.current.filter(book => isLinkedBook(book) && !isInsideFolder(root, book.sourcePath));
         if (outside.length && !window.confirm(`Tus ${outside.length} ${outside.length === 1 ? 'libro de la carpeta anterior se busca' : 'libros de la carpeta anterior se buscan'} en la nueva: los que estén allí conservan su avance y sus notas. Los que no estén saldrán de tu biblioteca con su avance y sus notas (los archivos siguen en el disco). ¿Seguir?`)) return;
-        const scan = await window.electronAPI.libraryScan(root);
+        const scan = await getPlatformAPI().libraryScan(root);
         if (!scan?.ok) {
             showNoticeToast('No se pudo leer esa carpeta.', 'warning');
             return;
@@ -262,7 +263,7 @@ export function useLinkedLibrary({
 
     const chooseFolder = useCallback(async () => {
         if (!hasBridge) return;
-        const picked = await window.electronAPI.libraryPickFolder();
+        const picked = await getPlatformAPI().libraryPickFolder();
         if (picked) await linkFolder(picked);
     }, [hasBridge, linkFolder]);
 
@@ -294,7 +295,7 @@ export function useLinkedLibrary({
         for (const book of pending) {
             try {
                 const name = book.file.name || `${book.name || 'libro'}.${book.type === 'pdf' ? 'pdf' : book.type === 'comic' ? 'cbz' : 'epub'}`;
-                const res = await window.electronAPI.libraryAdd(current.path, name, await book.file.arrayBuffer());
+                const res = await getPlatformAPI().libraryAdd(current.path, name, await book.file.arrayBuffer());
                 if (!res?.ok) throw new Error(res?.msg || 'no se pudo copiar');
                 const updated = { ...book, storage: 'disk', sourcePath: res.path, missing: false };
                 const saved = await saveBookToDB(toStoredBookRecord(updated, {}, { includeFile: false }));
@@ -315,12 +316,12 @@ export function useLinkedLibrary({
     }, [booksRef, hasBridge, migrating, setBooks, showNoticeToast]);
 
     const findCalibre = useCallback(async () => {
-        if (!window.electronAPI?.libraryFindCalibre) return null;
-        try { return await window.electronAPI.libraryFindCalibre(); } catch { return null; }
+        if (!getPlatformAPI()?.libraryFindCalibre) return null;
+        try { return await getPlatformAPI().libraryFindCalibre(); } catch { return null; }
     }, []);
 
     const showInFolder = useCallback((book) => {
-        if (book?.sourcePath) window.electronAPI?.libraryShowFile?.(book.sourcePath);
+        if (book?.sourcePath) getPlatformAPI()?.libraryShowFile?.(book.sourcePath);
     }, []);
 
     return {

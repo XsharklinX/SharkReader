@@ -6,6 +6,7 @@ import {
     detectTextLanguage, normalizeLang, pickBookVoice, saveBookVoice,
     pickDialogueVoice, saveDialogueVoice, sampleText,
 } from '../ttsVoicePrefs';
+import { getPlatformAPI } from '../platformBridge';
 
 const readFlag = (key) => { try { return localStorage.getItem(key) === '1'; } catch { return false; } };
 
@@ -79,11 +80,11 @@ export function useNeuralVoicePrefs(bookId) {
 
     /** «Probar»: una frase corta con esa voz. Devuelve false si no se pudo (sin internet). */
     const testVoice = useCallback(async (voice) => {
-        if (!window.electronAPI?.synthesizeNeuralTts) return false;
+        if (!getPlatformAPI()?.synthesizeNeuralTts) return false;
         stopTest();
         setTesting(true);
         try {
-            const res = await window.electronAPI.synthesizeNeuralTts({ text: sampleText(voice), voice, rate: '+0%' });
+            const res = await getPlatformAPI().synthesizeNeuralTts({ text: sampleText(voice), voice, rate: '+0%' });
             const audioData = res?.audio || res;
             if (!audioData || !audioData.byteLength && !audioData.length) { setTesting(false); return false; }
             const url = URL.createObjectURL(new Blob([audioData], { type: 'audio/mpeg' }));

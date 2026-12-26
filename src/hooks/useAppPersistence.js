@@ -4,6 +4,7 @@ import { validateBackupData } from '../backupValidation';
 import { stripBookAssetsForSync, toStoredBookRecord } from '../bookModel';
 import { saveAppData, saveBooksToDB, saveSetting } from '../db';
 import { migrateWorkshopData } from '../workshopModules';
+import { getPlatformAPI } from '../platformBridge';
 
 const buildBookSignature = (record) => JSON.stringify({
     updatedAt: record.updatedAt || 0,
@@ -97,7 +98,7 @@ export function useAppPersistence(state) {
     }, [state.books, state.customCategories, state.manualCollections, state.isDbLoaded, state.isStateHydrated]); // eslint-disable-line react-hooks/exhaustive-deps
 
     useEffect(() => {
-        if (!state.isDbLoaded || !state.isStateHydrated || state.isResettingRef.current || !state.syncFolder || !window.electronAPI) return;
+        if (!state.isDbLoaded || !state.isStateHydrated || state.isResettingRef.current || !state.syncFolder || !getPlatformAPI()) return;
         clearTimeout(syncTimerRef.current);
         syncTimerRef.current = setTimeout(async () => {
             const bookRecords = state.books.filter(book => !book.loading).map(stripBookAssetsForSync);
@@ -117,9 +118,9 @@ export function useAppPersistence(state) {
                 settingsUpdatedAt: state.settingsUpdatedAt,
             });
             let backupToWrite = localBackup;
-            if (window.electronAPI.readSyncFile) {
+            if (getPlatformAPI().readSyncFile) {
                 try {
-                    const existing = await window.electronAPI.readSyncFile(state.syncFolder);
+                    const existing = await getPlatformAPI().readSyncFile(state.syncFolder);
                     if (existing?.content) {
                         if (existing.recoveredFromBackup) {
                             console.warn('[SharkReader] Sync local recuperado desde la copia .bak.');
@@ -131,7 +132,7 @@ export function useAppPersistence(state) {
                     console.warn('[SharkReader] No se pudo fusionar backup de sync existente:', error);
                 }
             }
-            const writeResult = await window.electronAPI.writeSyncFile(state.syncFolder, JSON.stringify(backupToWrite)).catch(error => ({
+            const writeResult = await getPlatformAPI().writeSyncFile(state.syncFolder, JSON.stringify(backupToWrite)).catch(error => ({
                 ok: false,
                 msg: error?.message,
             }));
@@ -178,7 +179,7 @@ export function useAppPersistence(state) {
     ]); // eslint-disable-line react-hooks/exhaustive-deps
 
     useEffect(() => {
-        if (!state.isDbLoaded || !state.isStateHydrated || state.isResettingRef.current || !state.webdavConfig?.url || !window.electronAPI?.webdavWriteSyncFile) return;
+        if (!state.isDbLoaded || !state.isStateHydrated || state.isResettingRef.current || !state.webdavConfig?.url || !getPlatformAPI()?.webdavWriteSyncFile) return;
         clearTimeout(webdavSyncTimerRef.current);
         webdavSyncTimerRef.current = setTimeout(async () => {
             const bookRecords = state.books.filter(book => !book.loading).map(stripBookAssetsForSync);
@@ -199,7 +200,7 @@ export function useAppPersistence(state) {
             });
             let backupToWrite = localBackup;
             try {
-                const existing = await window.electronAPI.webdavReadSyncFile(state.webdavConfig);
+                const existing = await getPlatformAPI().webdavReadSyncFile(state.webdavConfig);
                 if (existing?.ok && existing.content) {
                     const incomingBackup = validateBackupData(JSON.parse(existing.content)).backup;
                     backupToWrite = mergeBackupData(localBackup, incomingBackup);
@@ -207,7 +208,7 @@ export function useAppPersistence(state) {
             } catch (error) {
                 console.warn('[SharkReader] No se pudo fusionar backup de WebDAV existente:', error);
             }
-            const writeResult = await window.electronAPI.webdavWriteSyncFile(state.webdavConfig, JSON.stringify(backupToWrite)).catch(error => ({
+            const writeResult = await getPlatformAPI().webdavWriteSyncFile(state.webdavConfig, JSON.stringify(backupToWrite)).catch(error => ({
                 ok: false,
                 msg: error?.message,
             }));
@@ -240,7 +241,7 @@ export function useAppPersistence(state) {
     useEffect(() => {
         const flushSyncOnClose = () => {
             const snapshot = syncSnapshotRef.current;
-            if (!syncDirtyRef.current || !snapshot?.syncFolder || !window.electronAPI?.writeSyncFile) return;
+            if (!syncDirtyRef.current || !snapshot?.syncFolder || !getPlatformAPI()?.writeSyncFile) return;
             try {
                 const backup = buildPortableBackup({
                     books: snapshot.books.filter(book => !book.loading).map(stripBookAssetsForSync),
@@ -257,7 +258,7 @@ export function useAppPersistence(state) {
                     achievements: snapshot.achievements,
                     settingsUpdatedAt: snapshot.settingsUpdatedAt,
                 });
-                window.electronAPI.writeSyncFile(snapshot.syncFolder, JSON.stringify(backup)).catch(() => {});
+                getPlatformAPI().writeSyncFile(snapshot.syncFolder, JSON.stringify(backup)).catch(() => {});
                 syncDirtyRef.current = false;
             } catch (_) {}
         };

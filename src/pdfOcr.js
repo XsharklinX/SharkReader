@@ -1,3 +1,4 @@
+import { getPlatformAPI } from './platformBridge';
 /**
  * Reconocimiento de texto de páginas escaneadas (lado del lector).
  *
@@ -49,7 +50,7 @@ export const lineasATrozos = (lineas = [], { escala = ESCALA_OCR, altoFolio }) =
         };
     });
 
-export const ocrDisponible = () => typeof window !== 'undefined' && !!window.electronAPI?.ocrPdfPage;
+export const ocrDisponible = () => typeof window !== 'undefined' && !!getPlatformAPI()?.ocrPdfPage;
 
 /**
  * Crea la función de OCR que usa `crearFuentePdf`.
@@ -60,7 +61,7 @@ export const ocrDisponible = () => typeof window !== 'undefined' && !!window.ele
  * @param {{ bookId: string, lang?: string, alEmpezar?: (pagina: number) => void, alTerminar?: (pagina: number) => void }} opciones
  */
 export const crearOcrEscritorio = ({ bookId, lang, alEmpezar, alTerminar } = {}) => async (numero, pdfPage) => {
-    const api = typeof window !== 'undefined' ? window.electronAPI : null;
+    const api = typeof window !== 'undefined' ? getPlatformAPI() : null;
     if (!api?.ocrPdfPage) return null;
     const altoFolio = pdfPage.getViewport({ scale: 1 }).height;
 

@@ -71,6 +71,7 @@ import NotebookView from './NotebookView';
 import { IMPORT_ACCEPT } from './formats/importConvert';
 import MiniPlayer from './MiniPlayer';
 import UpdateBanner from './UpdateBanner';
+import ElectronMigrationBanner from './ElectronMigrationBanner';
 import { useTtsBridge } from './ttsBridge';
 import { TIPS } from './tips';
 import { localDateKey } from './localDate';
@@ -78,6 +79,7 @@ import { useLinkedLibrary } from './hooks/useLinkedLibrary';
 import { isLinkedBook, ignoreLinkedPaths } from './linkedLibrary';
 import BookFinishedCard from './BookFinishedCard';
 import { finishSummary, BOOK_END_EVENT } from './bookFinish';
+import { getPlatformAPI } from './platformBridge';
 
 const EpubReader = lazy(() => import('./EpubReader'));
 const PdfReader = lazy(() => import('./PdfReader'));
@@ -257,6 +259,18 @@ const readerLoader = (label = 'Preparando lector...') => (
         // nunca se exportó) y ya hay libros que valga la pena proteger, un aviso
         // — no bloqueante, una sola vez por sesión — en vez de descubrir la
         // pérdida de datos el día que algo sale mal.
+        // Ocultar el preloader solo cuando IndexedDB y el estado terminaron de hidratar,
+        // evitando el destello de "biblioteca vacía" y "Iniciar Sesión" en el arranque.
+        useEffect(() => {
+            if (!isDbLoaded || !isStateHydrated) return;
+            const raf = requestAnimationFrame(() => {
+                if (typeof window !== 'undefined' && typeof window.__hideSharkPreloader === 'function') {
+                    window.__hideSharkPreloader();
+                }
+            });
+            return () => cancelAnimationFrame(raf);
+        }, [isDbLoaded, isStateHydrated]);
+
         const backupReminderShownRef = useRef(false);
         const backupReminderTimerRef = useRef(null);
         useEffect(() => {
@@ -1369,22 +1383,22 @@ const readerLoader = (label = 'Preparando lector...') => (
         }, [addonConfig.sharkyMascot, aiApiKey, aiProvider, updateAddonConfig]);
 
         const pickAddonFolder = useCallback(async (addonId, key = 'folder') => {
-            if (!window.electronAPI?.pickFolder) {
+            if (!getPlatformAPI()?.pickFolder) {
                 showNoticeToast('Selector de carpeta no disponible.', 'warning');
                 return;
             }
-            const folder = await window.electronAPI.pickFolder();
+            const folder = await getPlatformAPI().pickFolder();
             if (!folder) return;
             updateAddonConfig(addonId, { [key]: folder });
         }, [showNoticeToast, updateAddonConfig]);
 
         const browseExternalCatalogUrl = useCallback(async (url, options = {}) => {
-            if (!window.electronAPI?.fetchExternalCatalog) {
+            if (!getPlatformAPI()?.fetchExternalCatalog) {
                 setExternalCatalogState({ loading: false, error: 'Integracion externa no disponible en este entorno.', catalog: null, importingId: null });
                 return;
             }
             setExternalCatalogState(prev => ({ ...prev, loading: true, error: '', importingId: null }));
-            const result = await window.electronAPI.fetchExternalCatalog(url, {
+            const result = await getPlatformAPI().fetchExternalCatalog(url, {
                 allowPrivateNetwork: !!options.allowPrivateNetwork,
             });
             if (!result?.ok) {
@@ -1452,7 +1466,7 @@ const readerLoader = (label = 'Preparando lector...') => (
 
         // API interna mínima que exponemos a los addons (reader/library/storage/
         // audio/notifications/sharky) — evita que su lógica dependa directamente
-        // de window.electronAPI o de los setters internos de App.jsx.
+        // de getPlatformAPI() o de los setters internos de App.jsx.
         const workshopApi = useMemo(
             () => createWorkshopApi({ openBook, showNoticeToast, setStats }),
             [openBook, showNoticeToast]
@@ -1501,18 +1515,18 @@ const readerLoader = (label = 'Preparando lector...') => (
         const trayActionRef = useRef({ lastReadId: null, openBook: null });
         useEffect(() => {
             trayActionRef.current = { lastReadId, openBook };
-            if (!window.electronAPI?.updateTrayInfo) return;
+            if (!getPlatformAPI()?.updateTrayInfo) return;
             const lastBook = books.find(b => b.id === lastReadId);
-            window.electronAPI.updateTrayInfo({ lastBookName: lastBook?.name || null });
+            getPlatformAPI().updateTrayInfo({ lastBookName: lastBook?.name || null });
         }, [lastReadId, books, openBook]);
 
         useEffect(() => {
-            if (!window.electronAPI?.onTrayContinueReading) return;
-            const subscription = window.electronAPI.onTrayContinueReading(() => {
+            if (!getPlatformAPI()?.onTrayContinueReading) return;
+            const subscription = getPlatformAPI().onTrayContinueReading(() => {
                 const { lastReadId: id, openBook: open } = trayActionRef.current;
                 if (id && open) open(id);
             });
-            return () => window.electronAPI.offTrayContinueReading?.(subscription);
+            return () => getPlatformAPI().offTrayContinueReading?.(subscription);
         }, []);
 
         const persistEpubReaderPreferences = useCallback((bookId, readerPreferences) => {
@@ -1531,10 +1545,10 @@ const readerLoader = (label = 'Preparando lector...') => (
 
         // ── v3.5: OpenLibrary metadata fetch ───────────────────────────────────
         const fetchOpenLibraryMeta = useCallback(async (book) => {
-            if (!window.electronAPI?.fetchOpenLibrary) return;
+            if (!getPlatformAPI()?.fetchOpenLibrary) return;
             showNoticeToast('Buscando en OpenLibrary…', 'info');
             try {
-                const result = await window.electronAPI.fetchOpenLibrary({ title: book.name, author: book.author });
+                const result = await getPlatformAPI().fetchOpenLibrary({ title: book.name, author: book.author });
                 if (!result) { showNoticeToast('No se encontró información para este libro.', 'warning'); return; }
                 const now = Date.now();
                 setBooks(prev => prev.map(b => b.id !== book.id ? b : {
@@ -1835,16 +1849,16 @@ const readerLoader = (label = 'Preparando lector...') => (
                                     </div>
                                 </div>
 
-                                <div className="mt-4 grid grid-cols-4 gap-3">
+                                <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                                     {[
                                         { label: 'Detectados', value: folderImportOverlay.total || folderImportOverlay.discovered || 0 },
                                         { label: 'Importados', value: folderImportOverlay.imported || 0 },
                                         { label: 'Listos', value: folderImportOverlay.metadataProcessed || 0 },
                                         { label: 'Omitidos', value: (folderImportOverlay.skippedDuplicates || 0) + (folderImportOverlay.failedCount || 0) },
                                     ].map(stat => (
-                                        <div key={stat.label} className="rounded-2xl border bg-black/5 dark:bg-white/[0.04] px-3 py-3" style={{ borderColor: 'var(--border-color)' }}>
-                                            <p className="text-[10px] font-black uppercase tracking-[0.2em] opacity-40">{stat.label}</p>
-                                            <p className="mt-2 text-lg font-black">{stat.value}</p>
+                                        <div key={stat.label} className="min-w-0 rounded-2xl border bg-black/5 dark:bg-white/[0.04] px-3 py-2.5" style={{ borderColor: 'var(--border-color)' }}>
+                                            <p className="truncate text-[10px] font-bold uppercase tracking-wider opacity-45" title={stat.label}>{stat.label}</p>
+                                            <p className="mt-1.5 text-lg font-black tabular-nums">{stat.value}</p>
                                         </div>
                                     ))}
                                 </div>
@@ -2149,6 +2163,7 @@ const readerLoader = (label = 'Preparando lector...') => (
                 {view === 'library' && (
                     <LibraryView
                         ref={libraryScrollRef}
+                        isLibraryLoading={!isDbLoaded || !isStateHydrated}
                         searchTerm={searchTerm}
                         searchResultsWithMatches={searchResultsWithMatches}
                         virtualSearchResults={virtualSearchResults}
@@ -2256,6 +2271,12 @@ const readerLoader = (label = 'Preparando lector...') => (
                 )}
 
                 {view !== 'reader' && <UpdateBanner />}
+                {view !== 'reader' && (
+                    <ElectronMigrationBanner
+                        booksCount={books.length}
+                        onOpenImport={() => importInputRef.current?.click()}
+                    />
+                )}
 
                 {showAnnotationsModal && (
                     <NotebookView

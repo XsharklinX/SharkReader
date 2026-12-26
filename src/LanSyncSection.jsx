@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { getPlatformAPI } from './platformBridge';
 
 /**
  * Ajustes → Datos → «Móvil en la red de casa».
@@ -9,7 +10,7 @@ import React, { useEffect, useState } from 'react';
  * abre un libro o lo cierra, con las dos apps en la misma wifi.
  */
 export default function LanSyncSection() {
-    const api = typeof window !== 'undefined' ? window.electronAPI : null;
+    const api = typeof window !== 'undefined' ? getPlatformAPI() : null;
     const [info, setInfo] = useState(null);
     const [copiado, setCopiado] = useState(false);
     const [fallo, setFallo] = useState('');

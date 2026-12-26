@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SharkReader",
+  "version": "4.0.0",
+  "identifier": "com.sharkreader.app",
+  "build": {
+    "beforeDevCommand": "vite --host 127.0.0.1 --port 5173",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "pnpm build:renderer",
+    "frontendDist": "../dist-renderer"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "SharkReader",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 600,
+        "resizable": true,
+        "backgroundColor": "#0f172a"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "fileAssociations": [
+      { "ext": ["epub"], "name": "Libro EPUB", "description": "Libro EPUB", "role": "Viewer" },
+      { "ext": ["pdf"], "name": "Documento PDF", "description": "Documento PDF", "role": "Viewer" },
+      { "ext": ["mobi"], "name": "Libro MOBI", "description": "Libro MOBI", "role": "Viewer" },
+      { "ext": ["azw3"], "name": "Libro Kindle (AZW3)", "description": "Libro Kindle (AZW3)", "role": "Viewer" },
+      { "ext": ["azw"], "name": "Libro Kindle (AZW)", "description": "Libro Kindle (AZW)", "role": "Viewer" },
+      { "ext": ["fb2"], "name": "Libro FB2", "description": "Libro FB2", "role": "Viewer" },
+      { "ext": ["cbz"], "name": "Cómic CBZ", "description": "Cómic CBZ", "role": "Viewer" },
+      { "ext": ["cbr"], "name": "Cómic CBR", "description": "Cómic CBR", "role": "Viewer" }
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

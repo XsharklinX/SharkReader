@@ -1,5 +1,43 @@
 # Changelog — SharkReader
 
+## v4.0.0 (2026-12-26)
+
+### Español
+
+#### Motor nativo Tauri v2 + Rust
+- **Migración completa de Electron a Tauri v2 (Rust + WebView2):** instalador de **~4.5 MB** (24× más ligero que v3.6.2) y arranque instantáneo con mucho menor consumo de memoria.
+- **Puente de plataforma desacoplado (`platformBridge.js`):** detección automática entre Tauri y Electron sin acoplar los componentes de React.
+- **Paridad nativa en Rust:** lectura de libros, escaneo de carpeta de biblioteca (incluyendo Calibre), sincronización local y WebDAV, OCR nativo de Windows (WinRT) con caché en disco, voces neuronales **Edge TTS (Sec-MS-GEC v2)** con marcas de palabra en milisegundos, bandeja del sistema, instancia única y asociación de los 8 formatos en Windows.
+- **Asistente de migración desde Electron:** detecta automáticamente bibliotecas previas en `AppData\Roaming\SharkReader` para importar tu respaldo en un clic.
+- **Carpeta `release/` unificada:** `pnpm release` exporta automáticamente `SharkReader-Setup-4.0.0.exe` y `SharkReader-Portable-4.0.0.exe` a `release/`.
+
+#### Mejoras y Correcciones
+- **Modo continuo EPUB:** corregido el salto hacia atrás al navegar desde el índice o el Smart TOC.
+- **Importación masiva por carpeta:** lotes ligeros desde Rust y procesamiento paralelo de 4 archivos, más tarjetas de progreso sin desbordamiento.
+- **Portadas en bibliotecas grandes:** eliminados los bloqueos en *skeleton* y las recargas al hacer scroll en la cuadrícula virtualizada.
+- **Arranque limpio:** el *preloader* espera a la hidratación real de IndexedDB y tu sesión, eliminando el destello de «biblioteca vacía».
+- **Lectura sin distracciones:** eliminada la píldora flotante de cambio de capítulo en el lector EPUB.
+
+---
+
+### English
+
+#### Native Tauri v2 + Rust Engine
+- **Full migration from Electron to Tauri v2 (Rust + WebView2):** **~4.5 MB** Windows installer (24× smaller than v3.6.2), instant startup, and drastically lower memory footprint.
+- **Decoupled platform bridge (`platformBridge.js`):** automatic Tauri/Electron environment detection.
+- **Full native parity in Rust:** book I/O, library folder & Calibre scanning, local/WebDAV sync, Windows WinRT OCR with disk cache, **Edge Neural TTS (Sec-MS-GEC v2)** with millisecond word boundaries, system tray, single-instance lock, and Windows file associations for all 8 supported formats.
+- **Electron migration banner:** detects legacy `AppData\Roaming\SharkReader` installations for one-click backup import.
+- **Unified `release/` output:** `pnpm release` automatically exports `SharkReader-Setup-4.0.0.exe` and `SharkReader-Portable-4.0.0.exe` into `release/`.
+
+#### Improvements & Fixes
+- Fixed continuous-scroll EPUB TOC/Smart TOC jump snap-back bug.
+- Accelerated bulk folder import with lightweight Rust stubs, 4-way parallel ingestion, and fixed stat-card text overflow.
+- Fixed virtualized `BookCard` covers sticking on skeleton or reloading on scroll.
+- Waited for full IndexedDB + session hydration before hiding the startup preloader to eliminate empty-state flashes.
+- Removed the intrusive floating chapter-change pill in the EPUB reader.
+
+---
+
 ## v3.6.2 (2026-12-26)
 
 ### Español

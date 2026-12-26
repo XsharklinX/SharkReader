@@ -11,4 +11,4 @@ window.__hideSharkPreloader = function () {
     }, 140);
 };
 window.addEventListener('error', () => window.__hideSharkPreloader());
-setTimeout(() => window.__hideSharkPreloader(), 1200);
+setTimeout(() => window.__hideSharkPreloader(), 4000);

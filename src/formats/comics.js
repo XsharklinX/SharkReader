@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { getPlatformAPI } from '../platformBridge';
 
 /**
  * Cómics: CBZ (un ZIP de imágenes) y CBR (un RAR de imágenes).
@@ -41,7 +42,7 @@ export const cbrToCbz = async (blob) => {
     if (isZip(data)) return new Blob([data], { type: 'application/vnd.comicbook+zip' });
     // En la app de escritorio se hace en el proceso principal: el RAR en WebAssembly
     // necesita `new Function`, que la política de seguridad de la ventana bloquea.
-    const bridge = typeof window !== 'undefined' ? window.electronAPI : null;
+    const bridge = typeof window !== 'undefined' ? getPlatformAPI() : null;
     if (bridge?.cbrToCbz) {
         const res = await bridge.cbrToCbz(data);
         if (!res?.ok) throw new Error(res?.msg || 'No se pudo abrir el CBR.');
