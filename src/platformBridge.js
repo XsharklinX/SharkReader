@@ -111,7 +111,20 @@ function createTauriAdapter() {
         offFolderImportBatch: unsubscribe,
         onFolderImportDone: (handler) => subscribe('folder-import-done', handler),
         offFolderImportDone: unsubscribe,
-        synthesizeNeuralTts: (payload) => invoke('tts_synthesize', { payload }),
+        synthesizeNeuralTts: async (payload) => {
+            const res = await invoke('tts_synthesize', { payload });
+            if (!res) return null;
+            if (typeof res.audioBase64 === 'string' && res.audioBase64.length > 0) {
+                const bin = atob(res.audioBase64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+                return { audio: bytes, words: Array.isArray(res.words) ? res.words : [] };
+            }
+            if (Array.isArray(res.audio)) {
+                return { audio: new Uint8Array(res.audio), words: Array.isArray(res.words) ? res.words : [] };
+            }
+            return res;
+        },
         libraryPickFolder: () => invoke('library_pick_folder'),
         libraryFindCalibre: () => invoke('library_find_calibre'),
         libraryScan: (root) => invoke('library_scan', { root }),

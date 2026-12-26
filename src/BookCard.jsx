@@ -1,5 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icons } from './icons';
+
+// Cache de URLs remotas ya cargadas para que al hacer scroll en la cuadrícula
+// virtualizada las portadas no vuelvan a mostrar el skeleton al remontarse.
+const loadedCoverUrls = new Set();
+
+const isInstantCover = (url) =>
+    typeof url === 'string' && (url.startsWith('data:') || url.startsWith('blob:') || loadedCoverUrls.has(url));
 
 const BookCard = React.memo(({
     book, isOpen, onOpen, onContextMenu,
@@ -7,15 +14,26 @@ const BookCard = React.memo(({
     onQuickEdit,
     isDynamic = false,
 }) => {
+    const imgRef = useRef(null);
     const [imageFailed, setImageFailed] = useState(false);
-    const [imgLoaded, setImgLoaded] = useState(false);
+    const [imgLoaded, setImgLoaded] = useState(() => isInstantCover(book.coverUrl));
 
     useEffect(() => {
         setImageFailed(false);
-        setImgLoaded(false);
+        setImgLoaded(isInstantCover(book.coverUrl));
+    }, [book.coverUrl]);
+
+    useLayoutEffect(() => {
+        const el = imgRef.current;
+        if (el && el.complete && el.naturalWidth > 0) {
+            if (book.coverUrl) loadedCoverUrls.add(book.coverUrl);
+            setImgLoaded(true);
+        }
     }, [book.coverUrl]);
 
     const showCover = Boolean(book.coverUrl && !imageFailed);
+    const instant = isInstantCover(book.coverUrl);
+    const coverVisible = instant || imgLoaded;
 
     const handleClick = (e) => {
         if (isSelecting) { onSelect?.(book.id); return; }
@@ -57,17 +75,21 @@ const BookCard = React.memo(({
                 <div className="favorite-badge"><Icons.Heart fill="white" className="w-3 h-3" /></div>
             )}
 
-            <div className={`book-cover ${showCover ? 'has-image' : ''} ${book.loading || (showCover && !imgLoaded) ? 'skeleton-loader' : ''}`}
+            <div className={`book-cover ${showCover ? 'has-image' : ''} ${book.loading || (showCover && !coverVisible) ? 'skeleton-loader' : ''}`}
                 style={{ backgroundColor: showCover ? 'transparent' : book.color }}>
                 {showCover && (
                     <img
+                        ref={imgRef}
                         src={book.coverUrl}
                         alt={book.name || 'Portada'}
-                        className="absolute inset-0 h-full w-full object-cover transition-opacity duration-300"
-                        style={{ opacity: imgLoaded ? 1 : 0 }}
-                        loading="lazy"
+                        className={`absolute inset-0 h-full w-full object-cover ${instant ? '' : 'transition-opacity duration-200'}`}
+                        style={{ opacity: coverVisible ? 1 : 0 }}
+                        loading={instant ? 'eager' : 'lazy'}
                         decoding="async"
-                        onLoad={() => setImgLoaded(true)}
+                        onLoad={() => {
+                            if (book.coverUrl) loadedCoverUrls.add(book.coverUrl);
+                            setImgLoaded(true);
+                        }}
                         onError={() => setImageFailed(true)}
                     />
                 )}

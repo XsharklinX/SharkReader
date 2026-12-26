@@ -390,43 +390,54 @@ export function useBookImport({
                 const nextBatch = folderImportQueueRef.current.shift();
                 if (!nextBatch) continue;
 
-                for (const entry of nextBatch.batch || []) {
+                const entries = nextBatch.batch || [];
+                const CHUNK_SIZE = 4;
+                for (let idx = 0; idx < entries.length; idx += CHUNK_SIZE) {
                     if (cancelFolderImportRef.current) {
                         folderImportQueueRef.current = [];
                         break;
                     }
 
-                    let file = null;
-                    let importErrorMsg = null;
-                    try {
-                        file = await resolveImportEntryToFile(entry);
-                    } catch (err) {
-                        importErrorMsg = err?.message || null;
-                        console.error('[SharkReader] No se pudo leer el archivo de la cola de importacion:', entry?.path || entry?.name, err);
-                    }
+                    const slice = entries.slice(idx, idx + CHUNK_SIZE);
+                    const resolved = await Promise.all(
+                        slice.map(async (entry) => {
+                            try {
+                                const file = await resolveImportEntryToFile(entry);
+                                return { entry, file, errorMsg: null };
+                            } catch (err) {
+                                console.error('[SharkReader] No se pudo leer el archivo de la cola de importacion:', entry?.path || entry?.name, err);
+                                return { entry, file: null, errorMsg: err?.message || null };
+                            }
+                        })
+                    );
 
-                    if (!file) {
+                    const failedSlice = resolved.filter(r => !r.file);
+                    if (failedSlice.length) {
                         finishFolderImportOverlay(prev => {
                             if (!prev || prev.sessionId !== nextBatch.sessionId) return prev;
-                            const metadataProcessed = Math.min(prev.total || 0, (prev.metadataProcessed || 0) + 1);
-                            const failedFile = {
+                            const metadataProcessed = Math.min(prev.total || 0, (prev.metadataProcessed || 0) + failedSlice.length);
+                            const newFailures = failedSlice.map(({ entry, errorMsg }) => ({
                                 name: entry?.name || entry?.path || 'Archivo desconocido',
                                 path: entry?.path || null,
-                                reason: importErrorMsg || 'No se pudo leer el archivo',
-                            };
+                                reason: errorMsg || 'No se pudo leer el archivo',
+                            }));
                             const readyForDone = prev.scanFinished && metadataProcessed >= (prev.total || 0) && folderImportQueueRef.current.length === 0;
                             return {
                                 ...prev,
                                 metadataProcessed,
-                                failedFiles: [...(prev.failedFiles || []), failedFile],
+                                failedFiles: [...(prev.failedFiles || []), ...newFailures],
                                 phase: readyForDone ? 'done' : (prev.scanFinished ? 'metadata' : prev.phase),
                             };
                         });
+                    }
+
+                    const validFiles = resolved.filter(r => r.file).map(r => r.file);
+                    if (!validFiles.length) {
                         await yieldToUi();
                         continue;
                     }
 
-                    await processFiles([file], {
+                    await processFiles(validFiles, {
                         awaitMetadata: true,
                         shouldContinue: () => (
                             !cancelFolderImportRef.current &&

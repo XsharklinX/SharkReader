@@ -44,10 +44,17 @@ async function waitForCdp(url, timeoutMs = 15000) {
             const hasTauri = Boolean(window.__TAURI__?.core?.invoke);
             const version = hasTauri ? await window.__TAURI__.core.invoke('app_version') : null;
             const migration = hasTauri ? await window.__TAURI__.core.invoke('check_electron_migration') : null;
+            const tts = hasTauri
+                ? await window.__TAURI__.core.invoke('tts_synthesize', {
+                      payload: { text: 'Hola mundo desde SharkReader', voice: 'es-MX-DaliaNeural', rate: '+0%' },
+                  })
+                : null;
             return {
                 hasTauri,
                 version,
                 migration,
+                ttsAudioBytes: tts?.audioBase64 ? Math.floor((tts.audioBase64.length * 3) / 4) : 0,
+                ttsWords: Array.isArray(tts?.words) ? tts.words.length : 0,
                 rootChildren: document.getElementById('root')?.childElementCount || 0,
                 title: document.title,
             };
@@ -59,6 +66,7 @@ async function waitForCdp(url, timeoutMs = 15000) {
         if (!result.hasTauri) throw new Error('window.__TAURI__ not present');
         if (result.version !== '4.0.0-alpha.1') throw new Error(`Unexpected version: ${result.version}`);
         if (result.rootChildren === 0) throw new Error('#root did not mount');
+        if (result.ttsAudioBytes < 1000) throw new Error(`Edge Neural TTS failed: audioBytes=${result.ttsAudioBytes}`);
         if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join('; ')}`);
 
         await browser.close();
