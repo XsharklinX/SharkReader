@@ -32,9 +32,10 @@ const CATALOG_MAX_BYTES = 2 * 1024 * 1024;
 const BOOK_DOWNLOAD_MAX_BYTES = 250 * 1024 * 1024;
 const EXTERNAL_FETCH_TIMEOUT_MS = 15000;
 
-// Extraer ruta de archivo epub/pdf de los argumentos
+// Extraer la ruta del libro de los argumentos (B1: los formatos que el instalador
+// asocia con SharkReader; ver build.fileAssociations en package.json)
 function getFileFromArgs(argv) {
-    return argv.slice(1).find(a => /\.(epub|pdf)$/i.test(a)) || null;
+    return argv.slice(1).find(a => /\.(epub|pdf|mobi|azw3|azw|fb2|cbz|cbr)$/i.test(a)) || null;
 }
 
 function sendOpenFile(filePath) {
@@ -1195,34 +1196,85 @@ ipcMain.handle('quit-and-install-update', () => {
 });
 
 // ── TTS neuronal (Edge Read Aloud API vía msedge-tts) ────────────────────────
-// Reutiliza la instancia mientras no cambie la voz (mantiene el websocket vivo).
+// Reutiliza la instancia mientras no cambie la voz (mantiene el websocket vivo),
+// serializando las peticiones en cola: sin la cola, el prefetch concurrente o un
+// cambio rápido de párrafo pisaba el websocket compartido y devolvía null.
 let edgeTts = null;
 let edgeTtsVoice = null;
+let edgeTtsQueue = Promise.resolve();
 
-ipcMain.handle('tts-synthesize', async (_e, payload) => {
+// La librería mete el texto tal cual dentro del SSML: un «&» o un «<» del libro
+// dejaba la petición sin audio. Se escapa antes de enviarlo.
+const escapeSsml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// Marcas de palabra del servicio → [{ t, d, text }] en milisegundos (vienen en ticks de 100 ns).
+function parseWordBoundaries(chunks) {
+    const words = [];
+    for (const raw of chunks) {
+        try {
+            const items = JSON.parse(raw)?.Metadata || [];
+            for (const m of items) {
+                if (m?.Type !== 'WordBoundary' || !m.Data?.text?.Text) continue;
+                words.push({ t: Math.round(m.Data.Offset / 10000), d: Math.round((m.Data.Duration || 0) / 10000), text: String(m.Data.text.Text) });
+            }
+        } catch (_) {}
+    }
+    return words.sort((a, b) => a.t - b.t);
+}
+
+ipcMain.handle('tts-synthesize', (_e, payload) => {
     const text = String(payload?.text || '').slice(0, 8000).trim();
     const voice = String(payload?.voice || 'es-ES-ElviraNeural');
     const rate = String(payload?.rate || '+0%');
-    if (!text) return null;
-    try {
+    if (!text) return Promise.resolve(null);
+
+    const run = async () => {
         const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
-        if (!edgeTts || edgeTtsVoice !== voice) {
-            edgeTts = new MsEdgeTTS();
-            await edgeTts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-            edgeTtsVoice = voice;
+        const resetEdgeTts = () => {
+            try { edgeTts?.close(); } catch (_) {}
+            edgeTts = null;
+            edgeTtsVoice = null;
+        };
+        const attempt = async () => {
+            if (!edgeTts || edgeTtsVoice !== voice) {
+                resetEdgeTts();
+                edgeTts = new MsEdgeTTS();
+                await edgeTts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3, { wordBoundaryEnabled: true });
+                edgeTtsVoice = voice;
+            }
+            const { audioStream, metadataStream } = edgeTts.toStream(escapeSsml(text), { rate });
+            const chunks = [];
+            const meta = [];
+            metadataStream?.on('data', (c) => meta.push(c.toString()));
+            metadataStream?.on('error', () => {});
+            // Sin tiempo límite, una conexión medio muerta dejaba la lectura colgada.
+            return await new Promise((resolve) => {
+                const timer = setTimeout(() => resolve(null), 15000);
+                audioStream.on('data', (chunk) => chunks.push(chunk));
+                audioStream.on('end', () => {
+                    clearTimeout(timer);
+                    const buf = Buffer.concat(chunks);
+                    resolve(buf.length ? { audio: buf, words: parseWordBoundaries(meta) } : null);
+                });
+                audioStream.on('error', () => { clearTimeout(timer); resolve(null); });
+            });
+        };
+        // Si la conexión guardada se cayó (suspensión, cambio de red), se abre otra y se reintenta una vez.
+        for (let i = 0; i < 2; i++) {
+            try {
+                const audio = await attempt();
+                if (audio) return audio;
+            } catch (err) {
+                console.warn('[tts] Edge TTS falló:', err?.message || err);
+            }
+            resetEdgeTts();
         }
-        const { audioStream } = edgeTts.toStream(text, { rate });
-        const chunks = [];
-        return await new Promise((resolve) => {
-            audioStream.on('data', (chunk) => chunks.push(chunk));
-            audioStream.on('end', () => resolve(Buffer.concat(chunks)));
-            audioStream.on('error', () => { edgeTts = null; edgeTtsVoice = null; resolve(null); });
-        });
-    } catch (err) {
-        edgeTts = null;
-        edgeTtsVoice = null;
         return null;
-    }
+    };
+
+    const next = edgeTtsQueue.then(run, run);
+    edgeTtsQueue = next.then(() => {}, () => {});
+    return next;
 });
 
 // ── Biblioteca en una carpeta del disco (ver libraryFolder.js) ───────────────

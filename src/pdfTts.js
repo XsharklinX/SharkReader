@@ -138,19 +138,23 @@ export function buildPdfTtsQueue(blocks = [], maxLen = 200) {
             // Bloque demasiado largo para un solo chunk: trocéalo, compartiendo rect.
             push();
             for (const piece of splitLongText(text, limit)) {
-                queue.push({ text: piece, rect });
+                queue.push({ text: piece, rect, lines: rect ? [{ start: 0, end: piece.length, rect }] : [] });
             }
             continue;
         }
 
+        // lines: dónde empieza y acaba cada línea dentro del trozo, para situar
+        // la palabra que suena (E2).
         if (!current) {
-            current = { text, rect };
+            current = { text, rect, lines: rect ? [{ start: 0, end: text.length, rect }] : [] };
         } else if ((current.text.length + 1 + text.length) <= limit) {
+            const start = current.text.length + 1;
             current.text += ' ' + text;
-            current.rect = rect ? unionRect(current.rect, rect) : current.rect;
+            current.rect = rect ? (current.rect ? unionRect(current.rect, rect) : rect) : current.rect;
+            if (rect) current.lines.push({ start, end: start + text.length, rect });
         } else {
             push();
-            current = { text, rect };
+            current = { text, rect, lines: rect ? [{ start: 0, end: text.length, rect }] : [] };
         }
     }
     push();
@@ -158,4 +162,28 @@ export function buildPdfTtsQueue(blocks = [], maxLen = 200) {
     return queue;
 }
 
-export default { buildPdfTtsBlocks, buildPdfTtsQueue };
+/**
+ * E4 — Parte cada trozo en narrador y diálogos (ver ttsDialogue.js), conservando
+ * qué líneas ocupa cada parte para el sombreado.
+ */
+export function splitPdfQueueByDialogue(queue = [], splitter) {
+    const out = [];
+    for (const chunk of Array.isArray(queue) ? queue : []) {
+        const segs = splitter(chunk.text);
+        if (!segs.length) continue;
+        if (segs.length === 1 && segs[0].start === 0 && segs[0].end === chunk.text.length) {
+            out.push({ ...chunk, role: segs[0].role });
+            continue;
+        }
+        for (const seg of segs) {
+            const lines = (chunk.lines || [])
+                .filter(l => l.end > seg.start && l.start < seg.end)
+                .map(l => ({ start: Math.max(l.start, seg.start) - seg.start, end: Math.min(l.end, seg.end) - seg.start, rect: l.rect }));
+            const rect = lines.length ? lines.map(l => l.rect).reduce(unionRect) : chunk.rect;
+            out.push({ ...chunk, text: seg.text, role: seg.role, lines, rect });
+        }
+    }
+    return out;
+}
+
+export default { buildPdfTtsBlocks, buildPdfTtsQueue, splitPdfQueueByDialogue };

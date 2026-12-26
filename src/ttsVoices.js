@@ -14,5 +14,14 @@ export const NEURAL_VOICES = [
     { id: 'en-US-AriaNeural', label: 'Aria — English US (F)' },
     { id: 'en-US-GuyNeural', label: 'Guy — English US (M)' },
     { id: 'en-GB-SoniaNeural', label: 'Sonia — English UK (F)' },
+    { id: 'en-GB-RyanNeural', label: 'Ryan — English UK (M)' },
+    { id: 'fr-FR-DeniseNeural', label: 'Denise — Français (F)' },
+    { id: 'fr-FR-HenriNeural', label: 'Henri — Français (M)' },
+    { id: 'de-DE-KatjaNeural', label: 'Katja — Deutsch (F)' },
+    { id: 'de-DE-ConradNeural', label: 'Conrad — Deutsch (M)' },
+    { id: 'it-IT-ElsaNeural', label: 'Elsa — Italiano (F)' },
+    { id: 'it-IT-DiegoNeural', label: 'Diego — Italiano (M)' },
+    { id: 'pt-BR-FranciscaNeural', label: 'Francisca — Português BR (F)' },
+    { id: 'pt-BR-AntonioNeural', label: 'Antonio — Português BR (M)' },
 ];
 

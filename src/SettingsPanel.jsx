@@ -8,6 +8,7 @@ import { AI_PROVIDERS } from './ai';
 import LanSyncSection from './LanSyncSection';
 import LibraryFolderSection from './LibraryFolderSection';
 import { useAppUpdate } from './hooks/useAppUpdate';
+import { searchSettings } from './settingsSearch';
 
 const ACCENT_PRESETS = [
     { name: 'Cielo', value: '#0ea5e9', topbar: '#0284c7' },
@@ -76,6 +77,7 @@ const SettingsPanel = ({
     t
 }) => {
     const [activeSection, setActiveSection] = useState('lectura');
+    const [settingsQuery, setSettingsQuery] = useState('');
     const [showLangMenu, setShowLangMenu] = useState(false);
     const [assocStatus, setAssocStatus] = useState('');
     const [confirmDelete, setConfirmDelete] = useState(false);
@@ -126,16 +128,68 @@ const SettingsPanel = ({
                 style={{ backgroundColor: 'var(--surface-bg)', border: '1px solid var(--border-color)' }}
                 onClick={e => e.stopPropagation()}
                 onWheel={e => e.stopPropagation()}>
-                <div className="flex items-center justify-between border-b px-6 py-5" style={{ borderColor: 'var(--border-color)' }}>
-                    <div>
+                <div className="flex items-center justify-between gap-3 border-b px-6 py-4" style={{ borderColor: 'var(--border-color)' }}>
+                    <div className="min-w-0">
                         <h2 className="text-2xl font-black">{t.settings}</h2>
-                        <p className="mt-1 text-xs opacity-50">Preferencias de lectura, datos y diagnóstico.</p>
+                        <p className="mt-0.5 text-xs opacity-50">Preferencias de lectura, datos y diagnóstico.</p>
                     </div>
-                    <button onClick={onClose} className="rounded-full p-2 transition hover:bg-black/5 dark:hover:bg-white/5" aria-label="Cerrar configuración">
-                        <Icons.Close />
-                    </button>
+                    <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5 rounded-xl bg-black/5 px-3 py-1.5 dark:bg-white/5 w-48 sm:w-56">
+                            <Icons.Search className="w-3.5 h-3.5 opacity-40 flex-shrink-0" />
+                            <input
+                                type="text"
+                                value={settingsQuery}
+                                onChange={e => setSettingsQuery(e.target.value)}
+                                placeholder="Buscar ajuste..."
+                                aria-label="Buscar en ajustes"
+                                className="w-full min-w-0 bg-transparent text-xs font-medium outline-none"
+                                style={{ color: 'var(--text-color)' }}
+                            />
+                            {settingsQuery && (
+                                <button
+                                    type="button"
+                                    onClick={() => setSettingsQuery('')}
+                                    aria-label="Limpiar búsqueda de ajustes"
+                                    className="text-xs leading-none opacity-45 hover:opacity-100"
+                                >
+                                    ×
+                                </button>
+                            )}
+                        </div>
+                        <button onClick={onClose} className="rounded-full p-2 transition hover:bg-black/5 dark:hover:bg-white/5" aria-label="Cerrar configuración">
+                            <Icons.Close />
+                        </button>
+                    </div>
                 </div>
 
+                {settingsQuery.trim() ? (() => {
+                    const matches = searchSettings(settingsQuery);
+                    return (
+                        <div className="max-h-[70vh] overflow-y-auto p-5 space-y-2" style={{ overscrollBehavior: 'contain' }}>
+                            <p className="px-1 text-[10px] font-black uppercase tracking-widest opacity-45">
+                                {matches.length} {matches.length === 1 ? 'resultado' : 'resultados'} para &quot;{settingsQuery.trim()}&quot;
+                            </p>
+                            {matches.length === 0 ? (
+                                <div className="rounded-2xl border border-dashed border-black/10 p-6 text-center text-sm opacity-55 dark:border-white/10">
+                                    No se encontraron ajustes con ese término.
+                                </div>
+                            ) : matches.map(item => (
+                                <button
+                                    key={item.id}
+                                    type="button"
+                                    onClick={() => { setActiveSection(item.section); setSettingsQuery(''); }}
+                                    className="w-full flex items-center justify-between gap-3 rounded-2xl bg-black/5 px-4 py-3 text-left transition hover:bg-[var(--highlight)]/15 dark:bg-white/5"
+                                >
+                                    <span className="text-sm font-bold">{item.title}</span>
+                                    <span className="rounded-full bg-black/10 px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider opacity-70 dark:bg-white/10">
+                                        {item.sectionLabel} →
+                                    </span>
+                                </button>
+                            ))}
+                        </div>
+                    );
+                })() : (
+                <>
                 <div className="flex gap-2 overflow-x-auto border-b px-5 py-3" style={{ borderColor: 'var(--border-color)' }}>
                     {SECTIONS.map(section => (
                         <button
@@ -729,6 +783,8 @@ const SettingsPanel = ({
                         </div>
                     )}
                 </div>
+                </>
+                )}
             </div>
         </div>
     );

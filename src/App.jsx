@@ -1,6 +1,5 @@
 ﻿// SharkReader - App Component (v2 — Tabs + Optimizations + Series + Vocab + AI)
 import React, { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense, useDeferredValue } from 'react';
-import JSZip from 'jszip';
 import { Icons, renderAvatar } from './icons';
 import { translations, languageNames, RANDOM_EMOJIS } from './translations';
 import { safeParse, saveBookToDB, saveBooksToDB, saveAppData, saveSetting, loadFilesFromDB, deleteBookFromDB } from './db';
@@ -14,14 +13,14 @@ import {
     toStoredBookRecord,
     updateBookInList,
 } from './bookModel';
-import { buildPortableBackup, isBookDeletedByTombstone, mergeAchievements } from './backupMerge';
-import { validateBackupData } from './backupValidation';
-import { sha256Hex } from './checksum';
-import { computeBackupDiff } from './backupDiff';
+import { buildPortableBackup, isBookDeletedByTombstone } from './backupMerge';
 import BackupPreviewModal from './BackupPreviewModal';
 import { scanLibraryIssues } from './libraryRepair';
 import LibraryRepairModal from './LibraryRepairModal';
-import { clearDiagnosticEntries, getDiagnosticEntries, installDiagnostics } from './diagnostics';
+import { installDiagnostics } from './diagnostics';
+import { useBackupManager } from './hooks/useBackupManager';
+import { useCollectionsAndBulk } from './hooks/useCollectionsAndBulk';
+import { exportAllQuotesAsImage, exportSingleQuoteAsImage } from './quoteImageExport';
 import { createWorkshopApi } from './workshopApi';
 import Tooltip from './Tooltip';
 import { useBookRouletteAddon } from './addons/useBookRouletteAddon';
@@ -77,6 +76,8 @@ import { TIPS } from './tips';
 import { localDateKey } from './localDate';
 import { useLinkedLibrary } from './hooks/useLinkedLibrary';
 import { isLinkedBook, ignoreLinkedPaths } from './linkedLibrary';
+import BookFinishedCard from './BookFinishedCard';
+import { finishSummary, BOOK_END_EVENT } from './bookFinish';
 
 const EpubReader = lazy(() => import('./EpubReader'));
 const PdfReader = lazy(() => import('./PdfReader'));
@@ -100,11 +101,6 @@ const readerLoader = (label = 'Preparando lector...') => (
         </div>
     </div>
 );
-
-const splitBookTags = (value) => String(value || '')
-    .split(',')
-    .map(tag => tag.trim())
-    .filter(Boolean);
 
     // ─────────────────────────────────────────
     // APP PRINCIPAL
@@ -262,6 +258,7 @@ const splitBookTags = (value) => String(value || '')
         // — no bloqueante, una sola vez por sesión — en vez de descubrir la
         // pérdida de datos el día que algo sale mal.
         const backupReminderShownRef = useRef(false);
+        const backupReminderTimerRef = useRef(null);
         useEffect(() => {
             if (!isStateHydrated || !isDbLoaded || backupReminderShownRef.current) return;
             if (books.length === 0) return;
@@ -271,17 +268,23 @@ const splitBookTags = (value) => String(value || '')
                 .reduce((max, entry) => Math.max(max, entry.timestamp || 0), 0);
             const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
             if (!lastExportAt || Date.now() - lastExportAt > THIRTY_DAYS_MS) {
-                const timer = setTimeout(() => {
-                    showNoticeToast(
-                        lastExportAt
-                            ? 'Hace más de 30 días que no exportas un backup. Ajustes → Datos.'
-                            : 'Todavía no has exportado un backup de tu biblioteca. Ajustes → Datos.',
-                        'warning'
-                    );
-                }, 3000);
-                return () => clearTimeout(timer);
+                const message = lastExportAt
+                    ? 'Hace más de 30 días que no exportas un backup. Ajustes → Datos.'
+                    : 'Todavía no has exportado un backup de tu biblioteca. Ajustes → Datos.';
+                // Si hay otro aviso en pantalla (p. ej. «se añadió a tu biblioteca»), espera.
+                // El temporizador vive en una ref: si la biblioteca cambia mientras
+                // espera, el efecto vuelve a correr pero no debe cancelarlo.
+                let tries = 0;
+                const attempt = () => {
+                    tries += 1;
+                    if (!showNoticeToast(message, 'warning', { ifIdle: true }) && tries < 5) {
+                        backupReminderTimerRef.current = setTimeout(attempt, 4000);
+                    }
+                };
+                backupReminderTimerRef.current = setTimeout(attempt, 3000);
             }
         }, [isStateHydrated, isDbLoaded, books.length, backupHistory, showNoticeToast]);
+        useEffect(() => () => clearTimeout(backupReminderTimerRef.current), []);
 
         const [libraryView, setLibraryView] = useState(() => safeParse('sharkreader_libview', 'grid'));
 
@@ -368,6 +371,9 @@ const splitBookTags = (value) => String(value || '')
         const coverInputRef = useRef(null);
         const libraryScrollRef = useRef(null);
         const booksRef = useRef([]); // To safely access books in async effects without dependencies
+        // B1 — libro abierto desde el Explorador: se abre en cuanto está en la biblioteca
+        const openFromSystemRef = useRef(null);
+        const [pendingOpenBookId, setPendingOpenBookId] = useState(null);
         const contentIndexQueueRef = useRef([]);
         const contentIndexRunningRef = useRef(false);
         const contentIndexMapRef = useRef({});
@@ -578,6 +584,8 @@ const splitBookTags = (value) => String(value || '')
             setExternalCatalogState,
             bookPayloadsToFiles,
             recordImportEvent,
+            booksRef,
+            openFromSystemRef,
         });
 
         useContentIndexing({
@@ -798,6 +806,14 @@ const splitBookTags = (value) => String(value || '')
             // volver arranque en la posición guardada.
             readerFrozen: view === 'reader' || ttsState.status !== 'idle',
         });
+
+        // B1 — abierto desde el Explorador: se abre cuando el libro ya está en la lista
+        useEffect(() => { openFromSystemRef.current = (id) => setPendingOpenBookId(id); }, []);
+        useEffect(() => {
+            if (!pendingOpenBookId || !booksById.has(pendingOpenBookId)) return;
+            openBook(pendingOpenBookId);
+            setPendingOpenBookId(null);
+        }, [pendingOpenBookId, booksById, openBook]);
         const readerInBackground = view !== 'reader' && ttsState.status !== 'idle'
             && !!currentBookData && ttsState.bookId === currentBookData.id && currentBookData.type === 'epub';
 
@@ -1082,6 +1098,28 @@ const splitBookTags = (value) => String(value || '')
             showNoticeToast,
         });
 
+        // B2 — al llegar al final de un libro: se marca terminado y sale la tarjeta
+        const [finishedBookId, setFinishedBookId] = useState(null);
+        // El lector avisa en cada cambio de página del final; sin esto, dos avisos
+        // seguidos antes de que se guarde el «terminado» lo desmarcaban otra vez.
+        const finishHandledRef = useRef(new Set());
+        useEffect(() => {
+            const onEnd = (e) => {
+                const id = e?.detail?.bookId;
+                const book = id ? booksRef.current.find(b => b.id === id) : null;
+                if (!book || book.isFinished || finishHandledRef.current.has(id)) return;
+                finishHandledRef.current.add(id);
+                try { if (localStorage.getItem(`sr_finish_dismissed_${id}`)) return; } catch (_) {}
+                markFinished(id);
+                setFinishedBookId(id);
+            };
+            window.addEventListener(BOOK_END_EVENT, onEnd);
+            return () => window.removeEventListener(BOOK_END_EVENT, onEnd);
+        }, [markFinished]);
+        const finishedBook = finishedBookId ? booksById.get(finishedBookId) : null;
+        const finishedSummary = useMemo(() => (finishedBook ? finishSummary(finishedBook, books) : null), [finishedBook, books]);
+
+
         useReadingSession({
             view,
             userProfile,
@@ -1185,180 +1223,41 @@ const splitBookTags = (value) => String(value || '')
             setDropTargetCat(null);
         }, []);
 
-        const createManualCollection = useCallback((initialName = '') => {
-            const name = (initialName || prompt('Nombre de la colección:') || '').trim();
-            if (!name) return null;
-            const existing = manualCollections.find(collection => collection.name.toLowerCase() === name.toLowerCase());
-            if (existing) return existing.id;
-            const nextCollection = {
-                id: `collection-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                name,
-                bookIds: [],
-            };
-            setManualCollections(prev => [...prev, nextCollection].sort((a, b) => a.name.localeCompare(b.name)));
-            return nextCollection.id;
-        }, [manualCollections]);
-
-        // Colección inteligente: guarda una regla en vez de una lista fija de
-        // bookIds. Su contenido se recalcula en vivo en useLibrary (collectionLookup).
-        const createSmartCollection = useCallback((name, rule) => {
-            const cleanName = (name || '').trim();
-            if (!cleanName || !rule?.type || rule.value === '' || rule.value == null) return null;
-            const existing = manualCollections.find(collection => collection.name.toLowerCase() === cleanName.toLowerCase());
-            if (existing) return existing.id;
-            const nextCollection = {
-                id: `collection-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                name: cleanName,
-                emoji: '⚡',
-                rule,
-            };
-            setManualCollections(prev => [...prev, nextCollection].sort((a, b) => a.name.localeCompare(b.name)));
-            return nextCollection.id;
-        }, [manualCollections]);
-
-        const removeManualCollection = useCallback((collectionId) => {
-            const target = manualCollections.find(collection => collection.id === collectionId);
-            if (!target) return;
-            if (!window.confirm(`Eliminar la colección "${target.name}"?`)) return;
-            setManualCollections(prev => prev.filter(collection => collection.id !== collectionId));
-            if (currentFilter === `collection:${collectionId}`) setCurrentFilter('all');
-        }, [currentFilter, manualCollections]);
-
-        const toggleBookInCollection = useCallback((bookId, collectionId) => {
-            setManualCollections(prev => prev.map(collection => {
-                if (collection.id !== collectionId) return collection;
-                const hasBook = (collection.bookIds || []).includes(bookId);
-                return {
-                    ...collection,
-                    bookIds: hasBook
-                        ? collection.bookIds.filter(id => id !== bookId)
-                        : [...(collection.bookIds || []), bookId],
-                };
-            }));
-        }, []);
-
-        // ── v2.9 CALLBACKS ──
-
-        const clearSelection = useCallback(() => {
-            setSelectedBookIds(new Set());
-            setIsSelecting(false);
-        }, []);
-
-        const toggleSelectBook = useCallback((bookId) => {
-            setSelectedBookIds(prev => {
-                const next = new Set(prev);
-                if (next.has(bookId)) next.delete(bookId); else next.add(bookId);
-                return next;
-            });
-        }, []);
-
-        const bulkAssignCategory = useCallback((category) => {
-            const now = Date.now();
-            setBooks(prev => prev.map(b => selectedBookIds.has(b.id) ? { ...b, category, updatedAt: now, metadataUpdatedAt: now } : b));
-        }, [selectedBookIds]);
-
-        const bulkAssignTag = useCallback((tag) => {
-            if (!tag) return;
-            const now = Date.now();
-            setBooks(prev => prev.map(b => {
-                if (!selectedBookIds.has(b.id)) return b;
-                const tagList = splitBookTags(b.tags);
-                if (tagList.map(t => t.toLowerCase()).includes(tag.toLowerCase())) return b;
-                return { ...b, tags: [...tagList, tag].join(', '), updatedAt: now, metadataUpdatedAt: now };
-            }));
-        }, [selectedBookIds]);
-
-        const bulkAssignAuthor = useCallback((author) => {
-            const clean = (author || '').trim();
-            if (!clean) return;
-            const now = Date.now();
-            setBooks(prev => prev.map(b => selectedBookIds.has(b.id) ? { ...b, author: clean, updatedAt: now, metadataUpdatedAt: now } : b));
-        }, [selectedBookIds]);
-
-        const bulkAssignSeries = useCallback((series) => {
-            const clean = (series || '').trim();
-            if (!clean) return;
-            const now = Date.now();
-            setBooks(prev => {
-                // Continuar la numeración si la serie ya tiene libros con índice
-                let nextIndex = prev.reduce((max, b) => (b.series === clean && b.seriesIndex ? Math.max(max, b.seriesIndex) : max), 0);
-                return prev.map(b => {
-                    if (!selectedBookIds.has(b.id)) return b;
-                    if (b.series === clean && b.seriesIndex) return b; // ya estaba en la serie
-                    nextIndex += 1;
-                    return { ...b, series: clean, seriesIndex: nextIndex, updatedAt: now, metadataUpdatedAt: now };
-                });
-            });
-        }, [selectedBookIds]);
-
-        const bulkMarkFinished = useCallback((isFinished) => {
-            const now = Date.now();
-            setBooks(prev => prev.map(b => !selectedBookIds.has(b.id) ? b : {
-                ...b,
-                isFinished,
-                dateFinished: isFinished ? now : null,
-                progressUpdatedAt: now,
-                updatedAt: now,
-            }));
-            clearSelection();
-        }, [selectedBookIds, clearSelection]);
-
-        const bulkToggleFav = useCallback(() => {
-            const now = Date.now();
-            const allFav = [...selectedBookIds].every(id => books.find(b => b.id === id)?.isFav);
-            setBooks(prev => prev.map(b => !selectedBookIds.has(b.id) ? b : {
-                ...b,
-                isFav: !allFav,
-                metadataUpdatedAt: now,
-                updatedAt: now,
-            }));
-        }, [selectedBookIds, books]);
-
-        const bulkAddToCollection = useCallback((collectionId) => {
-            setManualCollections(prev => prev.map(col => {
-                if (col.id !== collectionId) return col;
-                const existing = new Set(col.bookIds || []);
-                [...selectedBookIds].forEach(id => existing.add(id));
-                return { ...col, bookIds: [...existing] };
-            }));
-        }, [selectedBookIds]);
-
-        const bulkDeleteBooks = useCallback(() => {
-            if (!selectedBookIds.size) return;
-            if (!window.confirm(`¿Eliminar ${selectedBookIds.size} libro(s) seleccionado(s)? Esta acción no se puede deshacer.`)) return;
-            const idsToDelete = new Set(selectedBookIds);
-            ignoreLinkedPaths(booksRef.current.filter(b => idsToDelete.has(b.id) && isLinkedBook(b)).map(b => b.sourcePath));
-            const deletedAt = Date.now();
-            setDeletedBookTombstones(prev => {
-                const next = { ...prev };
-                idsToDelete.forEach(id => { next[id] = deletedAt; });
-                return next;
-            });
-            setBooks(prev => prev.filter(b => !idsToDelete.has(b.id)));
-            Promise.all([...idsToDelete].map(deleteBookFromDB)).catch(error => {
-                console.error('[SharkReader] No se pudieron eliminar todos los libros seleccionados:', error);
-            });
-            clearSelection();
-        }, [selectedBookIds, clearSelection]);
-
-        // Elimina libros puntuales por id (usado por el escaneo de duplicados) —
-        // sin depender de la selección múltiple de la biblioteca.
-        const deleteBooksByIds = useCallback((ids) => {
-            if (!ids?.length) return;
-            if (!window.confirm(`¿Eliminar ${ids.length} libro(s)? Esta acción no se puede deshacer.`)) return;
-            const idsToDelete = new Set(ids);
-            ignoreLinkedPaths(booksRef.current.filter(b => idsToDelete.has(b.id) && isLinkedBook(b)).map(b => b.sourcePath));
-            const deletedAt = Date.now();
-            setDeletedBookTombstones(prev => {
-                const next = { ...prev };
-                idsToDelete.forEach(id => { next[id] = deletedAt; });
-                return next;
-            });
-            setBooks(prev => prev.filter(b => !idsToDelete.has(b.id)));
-            Promise.all([...idsToDelete].map(deleteBookFromDB)).catch(error => {
-                console.error('[SharkReader] No se pudieron eliminar todos los libros detectados:', error);
-            });
-        }, []);
+        const {
+            createManualCollection,
+            createSmartCollection,
+            removeManualCollection,
+            toggleBookInCollection,
+            renameManualCollection,
+            moveManualCollection,
+            reorderManualCollection,
+            setCollectionEmoji,
+            clearSelection,
+            toggleSelectBook,
+            bulkAssignCategory,
+            bulkAssignTag,
+            bulkAssignAuthor,
+            bulkAssignSeries,
+            bulkMarkFinished,
+            bulkToggleFav,
+            bulkAddToCollection,
+            bulkDeleteBooks,
+            deleteBooksByIds,
+        } = useCollectionsAndBulk({
+            books,
+            booksRef,
+            setBooks,
+            manualCollections,
+            setManualCollections,
+            currentFilter,
+            setCurrentFilter,
+            selectedBookIds,
+            setSelectedBookIds,
+            setIsSelecting,
+            setDeletedBookTombstones,
+            setRenamingCollectionId,
+            setRenamingCollectionValue,
+        });
 
         // Reparador de biblioteca (Fase 6): escanea portadas faltantes, metadata
         // dañada, duplicados y archivos huérfanos en IndexedDB. El scan de
@@ -1413,45 +1312,6 @@ const splitBookTags = (value) => String(value || '')
 
         const toggleFilterAuthor = useCallback((author) => {
             setFilterAuthors(prev => prev.includes(author) ? prev.filter(a => a !== author) : [...prev, author]);
-        }, []);
-
-        const renameManualCollection = useCallback((id, name) => {
-            if (!name.trim()) return;
-            setManualCollections(prev => prev.map(c => c.id === id ? { ...c, name: name.trim() } : c));
-            setRenamingCollectionId(null);
-            setRenamingCollectionValue('');
-        }, []);
-
-        const moveManualCollection = useCallback((id, direction) => {
-            setManualCollections(prev => {
-                const idx = prev.findIndex(c => c.id === id);
-                if (idx === -1) return prev;
-                const next = [...prev];
-                const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-                if (targetIdx < 0 || targetIdx >= next.length) return prev;
-                [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
-                return next;
-            });
-        }, []);
-
-        // Reordenar arrastrando una colección hasta la posición de otra —
-        // complementa a moveManualCollection (↑↓), que sigue siendo el único
-        // camino accesible por teclado.
-        const reorderManualCollection = useCallback((draggedId, targetId) => {
-            if (draggedId === targetId) return;
-            setManualCollections(prev => {
-                const fromIdx = prev.findIndex(c => c.id === draggedId);
-                const toIdx = prev.findIndex(c => c.id === targetId);
-                if (fromIdx === -1 || toIdx === -1) return prev;
-                const next = [...prev];
-                const [moved] = next.splice(fromIdx, 1);
-                next.splice(toIdx, 0, moved);
-                return next;
-            });
-        }, []);
-
-        const setCollectionEmoji = useCallback((id, emoji) => {
-            setManualCollections(prev => prev.map(c => c.id === id ? { ...c, emoji: emoji || '🗂️' } : c));
         }, []);
 
         const saveQuickEdit = useCallback((bookId, patch) => {
@@ -1688,400 +1548,48 @@ const splitBookTags = (value) => String(value || '')
             }
         }, [setBooks, showNoticeToast]);
 
-        const exportAllData = () => {
-            if (!userProfile) { showNoticeToast('Crea tu perfil antes de exportar.', 'warning'); return; }
-            const data = buildPortableBackup({
-                books: books.filter(b => !b.loading).map(stripBookFilesForExport),
-                deletedBooks: deletedBookTombstones,
-                categories: customCategories,
-                collections: manualCollections,
-                stats,
-                user: userProfile || {},
-                workshop: migrateWorkshopData({ addons, addonConfig, externalSources }),
-                achievements,
-                settingsUpdatedAt,
-            });
-            const fileName = `SharkReader_Backup_${localDateKey()}.json`;
-            const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-            const a = document.createElement('a'); a.href = url; a.download = fileName; a.click(); URL.revokeObjectURL(url);
-            recordBackupEvent({ type: 'export-json', fileName, bookCount: (data.books || []).length });
-        };
-
-        // Export selectivo — comparten pipeline de importación con exportAllData
-        // (mismo validateBackupData/BackupPreviewModal/applyBackupObject, que ya
-        // tratan cada sección como opcional), así que no hace falta tocar nada
-        // del lado de importación para que estos dos funcionen al restaurar.
-        //
-        // "Solo anotaciones" NO es uno de estos: el esquema de backup normaliza
-        // TODO libro a un registro completo (progress, rating, etc. se rellenan
-        // con valores por defecto aunque no vengan en el JSON de entrada), así
-        // que un book record parcial se restauraría pisando progreso/valoración
-        // con ceros — inseguro. Para solo-anotaciones ya existe un export de
-        // solo-lectura correcto en el panel de Anotaciones (.MD/.HTML/.JSON),
-        // pensado para leer/archivar, no para reimportar como backup.
-        const downloadJsonBackup = (data, fileNamePrefix) => {
-            const fileName = `${fileNamePrefix}_${localDateKey()}.json`;
-            const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-            const a = document.createElement('a'); a.href = url; a.download = fileName; a.click(); URL.revokeObjectURL(url);
-            return fileName;
-        };
-
-        const exportLibraryOnly = useCallback(() => {
-            const data = buildPortableBackup({
-                books: booksRef.current.filter(b => !b.loading).map(stripBookFilesForExport),
-                deletedBooks: deletedBookTombstones,
-            });
-            const fileName = downloadJsonBackup(data, 'SharkReader_Biblioteca');
-            recordBackupEvent({ type: 'export-library', fileName, bookCount: (data.books || []).length });
-        }, [deletedBookTombstones, recordBackupEvent]);
-
-        const exportSettingsOnly = useCallback(() => {
-            const data = buildPortableBackup({
-                books: undefined,
-                categories: customCategories,
-                collections: manualCollections,
-                workshop: migrateWorkshopData({ addons, addonConfig, externalSources }),
-                settingsUpdatedAt,
-            });
-            const fileName = downloadJsonBackup(data, 'SharkReader_Ajustes');
-            recordBackupEvent({ type: 'export-settings', fileName });
-        }, [addonConfig, addons, customCategories, externalSources, manualCollections, recordBackupEvent, settingsUpdatedAt]);
-
-        const downloadBlob = useCallback((blob, filename) => {
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(url), 500);
-        }, []);
-
-        const exportDiagnostics = useCallback(() => {
-            const payload = {
-                app: 'SharkReader',
-                exportedAt: new Date().toISOString(),
-                // eslint-disable-next-line no-undef
-                version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev',
-                userAgent: navigator.userAgent,
-                diagnostics: getDiagnosticEntries(),
-                snapshot: {
-                    books: booksRef.current?.length || 0,
-                    tabs: tabs.length,
-                    view,
-                    addons,
-                    workshop: migrateWorkshopData({ addons, addonConfig, externalSources }),
-                },
-            };
-            downloadBlob(
-                new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
-                `SharkReader_Diagnostico_${localDateKey()}.json`
-            );
-        }, [addonConfig, addons, downloadBlob, externalSources, tabs.length, view]);
-
-        const clearDiagnostics = useCallback(() => {
-            clearDiagnosticEntries();
-            showNoticeToast('Diagnóstico limpiado.', 'info');
-        }, [showNoticeToast]);
-
-        const exportZipBackup = useCallback(async (includeFiles = false) => {
-            const backup = buildPortableBackup({
-                books: booksRef.current.filter(b => !b.loading).map(stripBookFilesForExport),
-                deletedBooks: deletedBookTombstones,
-                categories: customCategories,
-                collections: manualCollections,
-                stats,
-                user: userProfile || {},
-                workshop: migrateWorkshopData({ addons, addonConfig, externalSources }),
-                achievements,
-                settingsUpdatedAt,
-            });
-
-            const zip = new JSZip();
-            const manifestJson = JSON.stringify(backup, null, 2);
-            zip.file('sharkreader-backup.json', manifestJson);
-            zip.file('books-metadata.json', JSON.stringify(backup.books || [], null, 2));
-            zip.file('progress-and-stats.json', JSON.stringify({ stats, books: (backup.books || []).map(book => ({
-                id: book.id,
-                title: book.customTitle || book.originalTitle || book.name,
-                progress: book.progress || 0,
-                lastLocation: book.lastLocation || null,
-                readingMinutes: book.readingMinutes || 0,
-                progressUpdatedAt: book.progressUpdatedAt || book.updatedAt || null,
-            })) }, null, 2));
-            zip.file('settings-workshop.json', JSON.stringify({
-                categories: customCategories,
-                collections: manualCollections,
-                workshop: backup.workshop,
-                externalSources,
-            }, null, 2));
-            zip.file('achievements.json', JSON.stringify(backup.achievements || {}, null, 2));
-            zip.file('diagnostics.json', JSON.stringify(getDiagnosticEntries(), null, 2));
-            // "Backup verificable": hash del manifiesto para poder detectar en la
-            // importación si el ZIP se corrompió en el camino (descarga
-            // interrumpida, USB defectuoso, etc.) — no es una firma de seguridad,
-            // solo una comprobación de integridad.
-            zip.file('checksums.json', JSON.stringify({
-                algorithm: 'sha256',
-                'sharkreader-backup.json': await sha256Hex(manifestJson),
-            }, null, 2));
-            let includedFileCount = 0;
-            if (includeFiles) {
-                try {
-                    const fileRecords = await loadFilesFromDB();
-                    const booksById2 = new Map(booksRef.current.map(b => [b.id, b]));
-                    fileRecords.forEach(record => {
-                        const book = booksById2.get(record?.id);
-                        if (!record?.file || !book) return;
-                        const rawName = record.file.name || `${book.name || 'libro'}.${book.type || 'epub'}`;
-                        const safeName = rawName.replace(/[<>:"/\\|?*]/g, '_').slice(0, 120);
-                        zip.file(`books/${book.id}__${safeName}`, record.file);
-                        includedFileCount += 1;
-                    });
-                } catch (err) {
-                    console.warn('[SharkReader] No se pudieron incluir los archivos en el backup:', err);
-                }
-            }
-            zip.file('README.txt', [
-                'SharkReader backup ZIP',
-                `Exportado: ${new Date().toISOString()}`,
-                '',
-                'Este ZIP contiene datos de biblioteca, metadata, progreso, configuración y diagnóstico.',
-                includeFiles
-                    ? `Incluye ${includedFileCount} archivo(s) EPUB/PDF en la carpeta books/ para restauración completa.`
-                    : 'No incluye archivos EPUB/PDF completos para evitar duplicar contenido protegido.',
-                '',
-                'Para restaurar: Ajustes -> Datos -> Importar backup y selecciona este ZIP.',
-            ].join('\n'));
-
-            const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
-            const fileName = `SharkReader_Backup${includeFiles ? '_Completo' : ''}_${localDateKey()}.zip`;
-            downloadBlob(blob, fileName);
-            recordBackupEvent({ type: 'export-zip', fileName, bookCount: (backup.books || []).length, includeFiles });
-        }, [addonConfig, addons, achievements, customCategories, deletedBookTombstones, downloadBlob, externalSources, manualCollections, recordBackupEvent, settingsUpdatedAt, stats, userProfile]);
-
-        const applyBackupObject = async (rawBackup, validationResult = null) => {
-            const { backup: d, warnings } = validationResult || validateBackupData(rawBackup);
-            const writes = [];
-            const effectiveDeletedBooks = await new Promise(resolve => {
-                setDeletedBookTombstones(prev => {
-                    if (!d.deletedBooks) {
-                        resolve(prev);
-                        return prev;
-                    }
-                    const next = { ...prev };
-                    Object.entries(d.deletedBooks).forEach(([bookId, timestamp]) => {
-                        next[bookId] = Math.max(Number(next[bookId] || 0), Number(timestamp || 0));
-                    });
-                    resolve(next);
-                    return next;
-                });
-            });
-            if (d.deletedBooks) {
-                writes.push(saveAppData('deletedBookTombstones', effectiveDeletedBooks));
-            }
-
-            if (Array.isArray(d.books) || d.meta || d.deletedBooks) {
-                const nextBooks = await new Promise(resolve => {
-                    setBooks(prev => {
-                        let mergedBooks = prev;
-                        if (Array.isArray(d.books)) {
-                            const byId = new Map(d.books.filter(book => book?.id).map(book => [book.id, book]));
-                            const bySourcePath = new Map(d.books.filter(book => book?.sourcePath).map(book => [book.sourcePath, book]));
-                            const byLegacyKey = new Map(d.books.map(book => [`${book.originalTitle || ''}|${book.originalAuthor || ''}`, book]));
-                            mergedBooks = prev.map(book => {
-                                const imported = byId.get(book.id)
-                                    || (book.sourcePath ? bySourcePath.get(book.sourcePath) : null)
-                                    || byLegacyKey.get(`${book.originalTitle || ''}|${book.originalAuthor || ''}`);
-                                return applyImportedBookData(book, imported);
-                            });
-                        } else if (d.meta) {
-                            mergedBooks = prev.map(book => applyImportedBookData(book, d.meta[`${book.originalTitle || ''}|${book.originalAuthor || ''}`]));
-                        }
-                        mergedBooks = mergedBooks.filter(book => !isBookDeletedByTombstone(book, effectiveDeletedBooks));
-                        resolve(mergedBooks);
-                        return mergedBooks;
-                    });
-                });
-                const liveIds = new Set(nextBooks.map(book => book.id));
-                const deletedIds = booksRef.current
-                    .filter(book => !liveIds.has(book.id))
-                    .map(book => book.id);
-                if (deletedIds.length) {
-                    writes.push(Promise.all(deletedIds.map(deleteBookFromDB)).then(() => true));
-                }
-                writes.push(saveBooksToDB(nextBooks.filter(book => !book.loading).map(book =>
-                    toStoredBookRecord(book, {}, { includeFile: false })
-                )));
-            }
-
-            const nextCategories = Array.isArray(d.categories)
-                ? d.categories.filter(cat => String(cat).toLowerCase() !== 'favoritos')
-                : customCategories;
-            setCustomCategories(nextCategories);
-            writes.push(saveSetting('categories', nextCategories));
-
-            if (Array.isArray(d.collections)) {
-                setManualCollections(d.collections);
-                writes.push(saveSetting('collections', d.collections));
-            }
-            if (d.stats) {
-                setStats(d.stats);
-                writes.push(saveAppData('stats', d.stats));
-            }
-            if (d.user) {
-                setUserProfile(d.user);
-                writes.push(saveAppData('userProfile', d.user));
-            }
-            if (d.workshop) {
-                const migratedWorkshop = migrateWorkshopData(d.workshop);
-                setAddons(migratedWorkshop.addons);
-                setAddonConfig(migratedWorkshop.addonConfig);
-                setExternalSources(migratedWorkshop.externalSources);
-                writes.push(saveAppData('workshop', migratedWorkshop));
-                const nextSettingsTs = Math.max(Number(d.settingsUpdatedAt || 0), Date.now());
-                setSettingsUpdatedAt(nextSettingsTs);
-                writes.push(saveAppData('settingsUpdatedAt', nextSettingsTs));
-            }
-            if (d.achievements) {
-                // Restaurar (no reemplazar): un logro ya desbloqueado en este
-                // dispositivo no debe "perderse" porque el backup importado no lo
-                // tenía — se une conservando la fecha de desbloqueo más antigua.
-                const mergedAchievements = mergeAchievements(achievements, d.achievements);
-                setAchievements(mergedAchievements);
-                writes.push(saveAppData('achievements', mergedAchievements));
-            }
-
-            const results = await Promise.all(writes);
-            if (results.some(result => result === false)) {
-                throw new Error('No se pudieron persistir todos los datos restaurados.');
-            }
-            if (warnings.length) {
-                showNoticeToast(warnings.join(' '), 'warning');
-            }
-            return { warnings };
-        };
-
-        // Importar backup ahora es un flujo de dos pasos: "preparar" (leer,
-        // validar, verificar checksum si lo trae, calcular el diff contra la
-        // biblioteca actual) deja todo listo en `pendingImport` para que el
-        // usuario vea una previsualización antes de que se toque ningún dato —
-        // "confirmar" es lo único que realmente escribe algo.
-        const [pendingImport, setPendingImport] = useState(null);
-        const [importBusy, setImportBusy] = useState(false);
-
-        const prepareZipImport = async (f) => {
-            const zip = await JSZip.loadAsync(f);
-            const manifest = zip.file('sharkreader-backup.json');
-            if (!manifest) throw new Error('El ZIP no contiene sharkreader-backup.json');
-            if (Number(manifest?._data?.uncompressedSize || 0) > 25 * 1024 * 1024) {
-                throw new Error('El manifiesto del backup es demasiado grande.');
-            }
-            const manifestText = await manifest.async('string');
-            const rawBackup = JSON.parse(manifestText);
-            const validationResult = validateBackupData(rawBackup);
-
-            // Verificación de integridad, best-effort: si el ZIP no trae
-            // checksums.json (backups viejos) simplemente no se muestra nada.
-            let checksumStatus = 'unavailable';
-            const checksumsFile = zip.file('checksums.json');
-            if (checksumsFile) {
-                try {
-                    const checksums = JSON.parse(await checksumsFile.async('string'));
-                    const expected = checksums?.['sharkreader-backup.json'];
-                    if (expected) {
-                        const actual = await sha256Hex(manifestText);
-                        checksumStatus = actual === expected ? 'ok' : 'mismatch';
-                    }
-                } catch (_) { checksumStatus = 'unavailable'; }
-            }
-
-            const bookEntries = Object.values(zip.files).filter(entry =>
-                !entry.dir
-                && entry.name.startsWith('books/')
-                && /\.(epub|pdf)$/i.test(entry.name)
-            );
-
-            setPendingImport({
-                kind: 'zip',
-                zip,
-                validationResult,
-                diff: computeBackupDiff(booksRef.current, validationResult.backup),
-                checksumStatus,
-                bookEntries,
-                bookEntryCount: bookEntries.length,
-                warnings: validationResult.warnings,
-                fileName: f.name,
-            });
-        };
-
-        const prepareJsonImport = async (f) => {
-            const text = await f.text();
-            const rawBackup = JSON.parse(text);
-            const validationResult = validateBackupData(rawBackup);
-            setPendingImport({
-                kind: 'json',
-                zip: null,
-                validationResult,
-                diff: computeBackupDiff(booksRef.current, validationResult.backup),
-                checksumStatus: 'unavailable',
-                bookEntries: [],
-                bookEntryCount: 0,
-                warnings: validationResult.warnings,
-                fileName: f.name,
-            });
-        };
-
-        const importData = (e) => {
-            const f = e.target.files[0]; if (!f) return;
-            const prepare = /\.zip$/i.test(f.name) ? prepareZipImport(f) : prepareJsonImport(f);
-            prepare.catch(error => {
-                console.warn('[SharkReader] Backup rechazado:', error);
-                showNoticeToast(error?.message || 'El archivo no es un backup válido de SharkReader.', 'error');
-            });
-            e.target.value = '';
-        };
-
-        const cancelPendingImport = useCallback(() => setPendingImport(null), []);
-
-        const confirmPendingImport = useCallback(async () => {
-            if (!pendingImport || importBusy) return;
-            setImportBusy(true);
-            try {
-                const { bookEntries, validationResult, diff } = pendingImport;
-                if (bookEntries.length) {
-                    showNoticeToast(`Restaurando ${bookEntries.length} libro(s) del backup…`, 'info');
-                    const restoreBatchSize = 8;
-                    for (let index = 0; index < bookEntries.length; index += restoreBatchSize) {
-                        const batchEntries = bookEntries.slice(index, index + restoreBatchSize);
-                        const files = [];
-                        for (const entry of batchEntries) {
-                            const blob = await entry.async('blob');
-                            const rawName = entry.name.slice('books/'.length).replace(/^[^_]+__/, '') || 'libro.epub';
-                            const type = /\.pdf$/i.test(rawName) ? 'application/pdf' : 'application/epub+zip';
-                            files.push(new File([blob], rawName, { type }));
-                        }
-                        await processFiles(files, { awaitMetadata: true });
-                    }
-                }
-                const countBefore = booksRef.current.length;
-                await applyBackupObject(validationResult.backup, validationResult);
-                // Validación de integridad post-restauración: si el backup no traía
-                // tombstones de borrado, la biblioteca nunca debería tener MENOS
-                // libros después de importar — si pasa, algo falló a medias.
-                if (diff.deletedBooks === 0 && booksRef.current.length < countBefore) {
-                    showNoticeToast('El backup se restauró, pero la biblioteca tiene menos libros que antes — revisa que no falte nada.', 'warning');
-                } else {
-                    showNoticeToast('Backup restaurado.', 'success');
-                }
-                recordBackupEvent({ type: 'import', fileName: pendingImport.fileName, bookCount: diff.totalIncomingBooks });
-                setPendingImport(null);
-            } catch (error) {
-                console.warn('[SharkReader] Error restaurando backup:', error);
-                showNoticeToast(error?.message || 'No se pudo restaurar el backup.', 'error');
-            } finally {
-                setImportBusy(false);
-            }
-        }, [pendingImport, importBusy, processFiles, recordBackupEvent, showNoticeToast]);
+        const {
+            exportAllData,
+            exportLibraryOnly,
+            exportSettingsOnly,
+            exportDiagnostics,
+            clearDiagnostics,
+            exportZipBackup,
+            pendingImport,
+            importBusy,
+            importData,
+            cancelPendingImport,
+            confirmPendingImport,
+        } = useBackupManager({
+            books,
+            booksRef,
+            setBooks,
+            deletedBookTombstones,
+            setDeletedBookTombstones,
+            customCategories,
+            setCustomCategories,
+            manualCollections,
+            setManualCollections,
+            stats,
+            setStats,
+            userProfile,
+            setUserProfile,
+            addons,
+            setAddons,
+            addonConfig,
+            setAddonConfig,
+            externalSources,
+            setExternalSources,
+            achievements,
+            setAchievements,
+            settingsUpdatedAt,
+            setSettingsUpdatedAt,
+            tabsLength: tabs.length,
+            view,
+            processFiles,
+            recordBackupEvent,
+            showNoticeToast,
+        });
 
 
         const {
@@ -2128,144 +1636,22 @@ const splitBookTags = (value) => String(value || '')
         }, [selectedBookIds.size]);
 
 
-        const exportQuotesAsImage = () => {
-            const allQuotes = books.flatMap(b =>
-                (b.bookmarks || [])
-                    .filter(bm => bm.note && bm.note.includes('[Subrayado]'))
-                    .map(bm => ({
-                        text: bm.note.replace('[Subrayado] ', '').replace(/^"(.*?)"\.\.\.$/, '$1').replace(/^"(.*?)"$/, '$1'),
-                        book: b.name, author: b.author || '', date: bm.date || ''
-                    }))
-            );
-            if (!allQuotes.length) { showNoticeToast('No tienes subrayados guardados. Selecciona texto mientras lees y activa el modo Subrayar.', 'warning'); return; }
-
-            const W = 820, PAD = 32, GAP = 14;
-            const ctx2 = document.createElement('canvas').getContext('2d');
-            ctx2.font = '14px system-ui, sans-serif';
-
-            // Medir altura de cada cita (texto con wrap)
-            const measured = allQuotes.map(q => {
-                const words = q.text.split(' ');
-                const maxW = W - PAD * 2 - 56;
-                let line = '', lines = 0;
-                for (const w of words) {
-                    const test = line + w + ' ';
-                    if (ctx2.measureText(test).width > maxW && line) { lines++; line = w + ' '; } else line = test;
-                }
-                if (line.trim()) lines++;
-                const textH = Math.min(lines, 4) * 22;
-                return Math.max(90, textH + 56);
+        const exportQuotesAsImage = useCallback(() => {
+            exportAllQuotesAsImage(books, {
+                onEmpty: () => showNoticeToast('No tienes subrayados guardados. Selecciona texto mientras lees y activa el modo Subrayar.', 'warning'),
+                onExported: () => setStats(prev => ({ ...prev, quoteExported: true })),
             });
+        }, [books, setStats, showNoticeToast]);
 
-            const totalH = PAD * 2 + measured.reduce((s, h) => s + h + GAP, 0) - GAP + 48;
-            const canvas = document.createElement('canvas');
-            canvas.width = W; canvas.height = totalH;
-            const ctx = canvas.getContext('2d');
-
-            // Fondo
-            ctx.fillStyle = '#0f172a';
-            ctx.fillRect(0, 0, W, totalH);
-
-            // Header
-            ctx.fillStyle = '#3b82f6';
-            ctx.font = 'bold 13px system-ui, sans-serif';
-            ctx.fillText('🦈 Shark Reader — Mis Subrayados', PAD, 28);
-            ctx.fillStyle = '#334155';
-            ctx.fillRect(PAD, 36, W - PAD * 2, 1);
-
-            let y = PAD + 36;
-            allQuotes.forEach((q, i) => {
-                const cardH = measured[i];
-                // Card bg
-                ctx.fillStyle = '#1e293b';
-                ctx.beginPath();
-                ctx.roundRect(PAD, y, W - PAD * 2, cardH, 12);
-                ctx.fill();
-                // Línea izquierda de color
-                ctx.fillStyle = '#3b82f6';
-                ctx.fillRect(PAD, y, 4, cardH);
-
-                // Comilla
-                ctx.font = 'bold 34px Georgia, serif';
-                ctx.fillStyle = '#3b82f680';
-                ctx.fillText('“', PAD + 14, y + 34);
-
-                // Texto con wrap (máx 4 líneas)
-                ctx.fillStyle = '#e2e8f0';
-                ctx.font = '14px system-ui, sans-serif';
-                const words = q.text.split(' ');
-                const maxW = W - PAD * 2 - 56;
-                let line = '', lineY = y + 24, lineCount = 0;
-                for (const word of words) {
-                    const test = line + word + ' ';
-                    if (ctx.measureText(test).width > maxW && line) {
-                        if (lineCount < 3) { ctx.fillText(line.trim(), PAD + 48, lineY); }
-                        else { ctx.fillText(line.trim().slice(0, -3) + '…', PAD + 48, lineY); break; }
-                        line = word + ' '; lineY += 22; lineCount++;
-                    } else line = test;
-                }
-                if (line.trim() && lineCount < 4) ctx.fillText(line.trim(), PAD + 48, lineY);
-
-                // Pie: libro · autor · fecha
-                ctx.fillStyle = '#64748b';
-                ctx.font = 'italic 11px system-ui, sans-serif';
-                ctx.fillText(`— ${q.book}${q.author ? ' · ' + q.author : ''}  ${q.date}`, PAD + 14, y + cardH - 12);
-
-                y += cardH + GAP;
+        const exportSingleQuote = useCallback((text, bookName, author, quoteTheme) => {
+            exportSingleQuoteAsImage({
+                text,
+                bookName,
+                author,
+                theme: quoteTheme,
+                onExported: () => setStats(prev => ({ ...prev, quoteExported: true })),
             });
-
-            canvas.toBlob(blob => {
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a'); a.href = url; a.download = 'Mis_Subrayados.png'; a.click();
-                URL.revokeObjectURL(url);
-            }, 'image/png');
-            setStats(prev => ({ ...prev, quoteExported: true }));
-        };
-
-        const exportSingleQuote = useCallback((text, bookName, author, theme) => {
-            const W = 640, H = 360, PAD = 40;
-            const canvas = document.createElement('canvas');
-            canvas.width = W; canvas.height = H;
-            const ctx = canvas.getContext('2d');
-            const isDark = theme === 'dark' || theme === 'sepia';
-            const bg = theme === 'sepia' ? '#f5f0e8' : theme === 'dark' ? '#0f172a' : '#ffffff';
-            const accent = 'var(--highlight)' === 'var(--highlight)' ? '#3b82f6' : '#3b82f6';
-            const textColor = isDark ? '#e2e8f0' : '#1e293b';
-            ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-            // Left accent bar
-            ctx.fillStyle = accent; ctx.fillRect(0, 0, 5, H);
-            // Quote mark
-            ctx.font = 'bold 80px Georgia, serif';
-            ctx.fillStyle = accent + '33';
-            ctx.fillText('"', PAD, PAD + 50);
-            // Wrap text
-            ctx.font = '18px system-ui, sans-serif';
-            ctx.fillStyle = textColor;
-            const maxW = W - PAD * 2 - 20;
-            const words = text.split(' ');
-            let line = '', y = PAD + 70, lineCount = 0;
-            for (const word of words) {
-                const test = line + word + ' ';
-                if (ctx.measureText(test).width > maxW && line) {
-                    if (lineCount < 6) { ctx.fillText(line.trim(), PAD + 20, y); y += 28; lineCount++; } else break;
-                    line = word + ' ';
-                } else line = test;
-            }
-            if (line.trim() && lineCount < 7) ctx.fillText(line.trim(), PAD + 20, y);
-            // Footer
-            ctx.fillStyle = isDark ? '#64748b' : '#94a3b8';
-            ctx.font = 'italic 13px system-ui, sans-serif';
-            ctx.fillText(`— ${bookName}${author ? ' · ' + author : ''}`, PAD, H - 20);
-            ctx.font = 'bold 11px system-ui, sans-serif';
-            ctx.fillStyle = accent;
-            ctx.textAlign = 'right';
-            ctx.fillText('🦈 Shark Reader', W - PAD, H - 20);
-            canvas.toBlob(blob => {
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a'); a.href = url; a.download = `Quote_${bookName.replace(/\s+/g,'_').slice(0,20)}.png`; a.click(); URL.revokeObjectURL(url);
-            }, 'image/png');
-            setStats(prev => ({ ...prev, quoteExported: true }));
-        }, [theme, setStats]);
+        }, [setStats]);
 
 
 
@@ -2801,6 +2187,25 @@ const splitBookTags = (value) => String(value || '')
                     />
                 )}
                 {/* ── CONTEXT MENU ── */}
+                {finishedBook && (
+                    <BookFinishedCard
+                        book={finishedBook}
+                        summary={finishedSummary}
+                        onRate={(rating) => {
+                            const now = Date.now();
+                            setBooks(prev => prev.map(b => (b.id === finishedBook.id ? { ...b, rating, metadataUpdatedAt: now, updatedAt: now } : b)));
+                        }}
+                        onOpenNext={(id) => { setFinishedBookId(null); openBook(id); }}
+                        onNotYet={() => {
+                            // Llegó al final pero no lo da por terminado (apéndices, notas…): se deshace y no vuelve a salir
+                            try { localStorage.setItem(`sr_finish_dismissed_${finishedBook.id}`, '1'); } catch (_) {}
+                            if (finishedBook.isFinished) markFinished(finishedBook.id);
+                            setFinishedBookId(null);
+                        }}
+                        onClose={() => setFinishedBookId(null)}
+                    />
+                )}
+
                 {contextMenu && (
                     <div className="absolute shadow-2xl rounded-2xl py-2 z-50 text-sm border backdrop-blur-xl fade-in" style={{ top: contextMenu.y, left: contextMenu.x, backgroundColor: 'var(--surface-bg)', color: 'var(--text-color)', borderColor: 'var(--border-color)', minWidth: '240px' }}>
                         <p className="truncate px-5 pb-2 pt-1 text-[10px] font-black uppercase tracking-widest opacity-40">{contextMenu.book.name}</p>
@@ -3253,14 +2658,14 @@ const splitBookTags = (value) => String(value || '')
                             className="notice-toast-card relative overflow-hidden flex items-start gap-3 px-4 py-3 rounded-2xl shadow-2xl border max-w-sm"
                             style={{
                                 backgroundColor: 'var(--surface-bg)',
-                                borderColor: noticeToast.tone === 'warning' ? 'rgba(251,191,36,0.45)' : 'rgba(59,130,246,0.35)',
-                                '--notice-color': noticeToast.tone === 'warning' ? '#fbbf24' : noticeToast.tone === 'success' ? '#22c55e' : 'var(--highlight)',
+                                borderColor: noticeToast.tone === 'warning' ? 'rgba(251,191,36,0.45)' : noticeToast.tone === 'error' ? 'rgba(248,113,113,0.5)' : noticeToast.tone === 'success' ? 'rgba(34,197,94,0.4)' : 'rgba(59,130,246,0.35)',
+                                '--notice-color': noticeToast.tone === 'warning' ? '#fbbf24' : noticeToast.tone === 'error' ? '#f87171' : noticeToast.tone === 'success' ? '#22c55e' : 'var(--highlight)',
                             }}
                         >
-                            <div className="text-xl leading-none">{noticeToast.tone === 'warning' ? '⚠️' : 'ℹ️'}</div>
+                            <div className="text-xl leading-none">{noticeToast.tone === 'warning' || noticeToast.tone === 'error' ? '⚠️' : noticeToast.tone === 'success' ? '✅' : 'ℹ️'}</div>
                             <div className="min-w-0">
                                 <p className="text-[10px] font-black uppercase tracking-[0.18em] opacity-55">
-                                    {noticeToast.tone === 'warning' ? 'Importación' : 'Aviso'}
+                                    {noticeToast.tone === 'warning' ? 'Atención' : noticeToast.tone === 'error' ? 'Error' : noticeToast.tone === 'success' ? 'Hecho' : 'Aviso'}
                                 </p>
                                 <p className="mt-1 text-sm font-semibold opacity-85">{noticeToast.message}</p>
                             </div>

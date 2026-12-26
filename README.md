@@ -6,9 +6,9 @@
 [![Descargas totales](https://img.shields.io/github/downloads/XsharklinX/SharkReader/total?color=22c55e&label=descargas&style=flat-square)](https://github.com/XsharklinX/SharkReader/releases)
 [![Licencia ISC](https://img.shields.io/github/license/XsharklinX/SharkReader?color=a78bfa&label=licencia&style=flat-square)](LICENSE)
 [![Plataforma](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=flat-square&logo=windows)](https://github.com/XsharklinX/SharkReader/releases/latest)
-[![Tests](https://img.shields.io/badge/tests-95%2F95-22c55e?style=flat-square)](#desarrollo)
+[![Tests](https://img.shields.io/badge/tests-412%2F412-22c55e?style=flat-square)](#desarrollo)
 
-**Lector de EPUB y PDF para Windows. Local-first, gratuito, sin cuenta, sin nube.**
+**Lector de EPUB, PDF, Kindle, FB2 y cómics para Windows. Local-first, gratuito, sin cuenta, sin nube.**
 
 [⬇ Descargar](#instalación) · [Ver características](#qué-hace) · [Captura](#capturas) · [Desarrolladores](#para-desarrolladores) · [Roadmap](#roadmap)
 
@@ -180,7 +180,10 @@ El código fuente está disponible aquí para quien quiera verificarlo.
 | Formato | Biblioteca | Lector |
 |---|---|---|
 | EPUB 2 / EPUB 3 | ✅ | ✅ |
-| PDF | ✅ | ✅ |
+| PDF (con OCR y modo texto) | ✅ | ✅ |
+| MOBI / AZW / AZW3 (Kindle) | ✅ | ✅ |
+| FB2 | ✅ | ✅ |
+| CBZ / CBR (Cómics y Manga RTL) | ✅ | ✅ |
 
 ---
 

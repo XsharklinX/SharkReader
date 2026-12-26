@@ -24,10 +24,16 @@ export function useUI() {
     const [noticeToast, setNoticeToast] = useState(null);
     const noticeToastTimerRef = useRef(null);
 
-    const showNoticeToast = useCallback((message, tone = 'info') => {
+    // ifIdle: los recordatorios no pisan un aviso que ya está en pantalla
+    // (devuelve false para que quien llama pueda reintentar más tarde).
+    const noticeVisibleRef = useRef(false);
+    const showNoticeToast = useCallback((message, tone = 'info', { ifIdle = false } = {}) => {
+        if (ifIdle && noticeVisibleRef.current) return false;
         clearTimeout(noticeToastTimerRef.current);
+        noticeVisibleRef.current = true;
         setNoticeToast({ message, tone });
-        noticeToastTimerRef.current = setTimeout(() => setNoticeToast(null), 3200);
+        noticeToastTimerRef.current = setTimeout(() => { noticeVisibleRef.current = false; setNoticeToast(null); }, 3200);
+        return true;
     }, []);
 
     const handleRandomEmoji = useCallback(() => {

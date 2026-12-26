@@ -72,6 +72,8 @@ export function useBookImport({
     setExternalCatalogState,
     bookPayloadsToFiles,
     recordImportEvent,
+    booksRef,
+    openFromSystemRef,
 }) {
     const [isDragging, setIsDragging] = useState(false);
     const [folderImport, setFolderImport] = useState(null);
@@ -182,7 +184,7 @@ export function useBookImport({
         }
 
         if (!uniqueValid.length) {
-            if (duplicateNames.length) {
+            if (duplicateNames.length && !options.silentDuplicates) {
                 showNoticeToast(`${duplicateNames.length} libro(s) duplicado(s) omitidos.`, 'warning');
             }
             valid.forEach(file => options.onFileSkipped?.(file, 'duplicate'));
@@ -215,7 +217,7 @@ export function useBookImport({
 
         setBooks(prev => [...prev, ...newBooks]);
 
-        if (duplicateNames.length) {
+        if (duplicateNames.length && !options.silentDuplicates) {
             console.warn('[SharkReader] Se omitieron libros duplicados:', duplicateNames);
             showNoticeToast(`${duplicateNames.length} libro(s) duplicado(s) omitidos.`, 'warning');
         }
@@ -317,7 +319,7 @@ export function useBookImport({
         } else {
             metadataTask.catch(err => console.error('[SharkReader] Error procesando metadata en segundo plano:', err));
         }
-        return { added: newBooks.length, skipped: duplicateNames.length, duplicates: duplicateNames };
+        return { added: newBooks.length, skipped: duplicateNames.length, duplicates: duplicateNames, books: newBooks };
     }, [bookDedupKeysRef, bookTitleDedupKeysRef, setBooks, showNoticeToast, t, yieldToUi]);
 
     const finishFolderImportOverlay = useCallback((updater) => {
@@ -669,14 +671,33 @@ export function useBookImport({
     // Open file from Electron file association (Windows "open with")
     useEffect(() => {
         if (!window.electronAPI) return;
+        // B1 — abierto con doble clic desde el Explorador: si el libro no estaba, se
+        // añade; en los dos casos se abre en una pestaña.
+        const openFiles = async (files) => {
+            const result = await processFiles(files, { silentDuplicates: true });
+            const added = result?.books?.[0];
+            if (added) {
+                showNoticeToast(`«${added.name || files[0].name}» se añadió a tu biblioteca.`, 'success');
+                openFromSystemRef?.current?.(added.id);
+                return;
+            }
+            const key = getBookDedupKey(files[0]);
+            const titleKey = getBookTitleDedupKey(files[0]);
+            const existing = (booksRef?.current || []).find(b => getBookDedupKey(b) === key || getBookTitleDedupKey(b) === titleKey);
+            if (existing) openFromSystemRef?.current?.(existing.id);
+        };
         const handler = async (filePath) => {
             if (!filePath) return;
             try {
                 if (window.electronAPI?.readBookFile) {
                     const payload = await window.electronAPI.readBookFile(filePath);
+                    if (payload?.__importError) {
+                        showNoticeToast('No se pudo abrir ese archivo: puede que se haya movido o que esté dañado.', 'warning');
+                        return;
+                    }
                     const files = bookPayloadsToFiles(payload ? [payload] : []);
                     if (files.length) {
-                        await processFiles(files);
+                        await openFiles(files);
                         return;
                     }
                 }
@@ -685,7 +706,7 @@ export function useBookImport({
                 if (!resp.ok) throw new Error(`fetch failed: ${resp.status}`);
                 const blob = await resp.blob();
                 const file = new File([blob], filePath.split(/[\\/]/).pop(), { type: blob.type || 'application/epub+zip' });
-                await processFiles([file]);
+                await openFiles([file]);
             } catch (e) {
                 console.error('[SharkReader] Error abriendo archivo desde IPC:', e);
             }
@@ -693,7 +714,7 @@ export function useBookImport({
         const subscription = window.electronAPI.onOpenFile(handler);
         window.electronAPI.rendererReady?.().catch(() => {});
         return () => window.electronAPI.offOpenFile(subscription);
-    }, [processFiles, bookPayloadsToFiles]);
+    }, [processFiles, bookPayloadsToFiles, showNoticeToast, booksRef, openFromSystemRef]);
 
     const handleDragOver = useCallback((e) => {
         e.preventDefault();

@@ -4,12 +4,17 @@ import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { Icons } from './icons';
 import { useHighlightLabels } from './highlightLabels';
 import { NEURAL_VOICES } from './ttsVoices';
-import { buildPdfTtsBlocks, buildPdfTtsQueue } from './pdfTts';
+import { buildPdfTtsBlocks, buildPdfTtsQueue, splitPdfQueueByDialogue } from './pdfTts';
+import { useNeuralVoicePrefs } from './hooks/useNeuralVoicePrefs';
+import { splitDialogue } from './ttsDialogue';
+import { locateWords, pdfWordRect, startWordSync } from './ttsWords';
+import { BOOK_END_EVENT } from './bookFinish';
 import { useReaderSearchTask } from './hooks/useReaderSearchTask';
-import ReaderSearchExcerpt from './ReaderSearchExcerpt';
 import { addDiagnosticEntry } from './diagnostics';
 import { localDateKey } from './localDate';
 import PdfTextView from './PdfTextView';
+import EpubQuoteModal from './EpubQuoteModal';
+import { PdfTtsPanel, PdfOutlinePanel, PdfSearchPanel, PdfAnnotationsPanel } from './PdfSidePanels';
 import { FONTS } from './EpubReaderSettings';
 import { crearFuentePdf } from './pdfFuente';
 import { crearOcrEscritorio, ocrDisponible } from './pdfOcr';
@@ -112,6 +117,23 @@ const HighlightLayer = ({ pageNum, bookmarks }) => {
     );
 };
 
+// E2 — la palabra que suena, encima del sombreado del trozo
+const TtsWordLayer = ({ rect }) => {
+    if (!rect) return null;
+    return (
+        <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+            <div style={{
+                position: 'absolute',
+                left: `${rect.xp * 100}%`, top: `${rect.yp * 100}%`,
+                width: `${rect.wp * 100}%`, height: `${rect.hp * 100}%`,
+                background: 'rgba(56, 189, 248, 0.45)',
+                borderRadius: '3px',
+                transition: 'left 0.12s ease, width 0.12s ease',
+            }} />
+        </div>
+    );
+};
+
 const TtsHighlightLayer = ({ rect }) => {
     if (!rect) return null;
     return (
@@ -190,7 +212,6 @@ const PdfReader = ({
 
     // Imagen de cita
     const [quoteModal, setQuoteModal] = useState(null); // { text }
-    const quoteCanvasRef = useRef(null);
 
     // Lectura en voz alta (TTS) — misma arquitectura de motor dual que EpubReader,
     // adaptada a páginas en vez de bloques DOM.
@@ -204,8 +225,14 @@ const PdfReader = ({
     const [ttsVoiceURI, setTtsVoiceURI] = useState(() => { try { return localStorage.getItem('sr_tts_voice') || ''; } catch { return ''; } });
     const [ttsVoices, setTtsVoices] = useState([]);
     const [ttsEngine, setTtsEngine] = useState(() => { try { return localStorage.getItem('sr_tts_engine') || 'neural'; } catch { return 'neural'; } });
-    const [ttsNeuralVoice, setTtsNeuralVoice] = useState(() => { try { return localStorage.getItem('sr_tts_neural_voice') || 'es-ES-ElviraNeural'; } catch { return 'es-ES-ElviraNeural'; } });
+    // E3/E4 — voz del libro (según su idioma) y voz de los diálogos
+    const voicePrefs = useNeuralVoicePrefs(bookData.id);
+    const ttsNeuralVoice = voicePrefs.voice;
+    const ttsDialogueOnRef = voicePrefs.dialogueOnRef;
+    const ttsDialogueVoiceRef = voicePrefs.dialogueVoiceRef;
+    const ensureTtsLang = voicePrefs.ensureLangFromText;
     const [ttsHighlightRect, setTtsHighlightRect] = useState(null); // { xp, yp, wp, hp, pageNum }
+    const [ttsWordRect, setTtsWordRect] = useState(null);           // E2 — palabra que suena { xp, yp, wp, hp, pageNum }
     const ttsQueueRef = useRef([]);
     const ttsIndexRef = useRef(0);
     const ttsActiveRef = useRef(false);
@@ -213,7 +240,8 @@ const PdfReader = ({
     const ttsRateRef = useRef(ttsRate);
     const ttsVoiceRef = useRef(ttsVoiceURI);
     const ttsEngineRef = useRef(ttsEngine);
-    const ttsNeuralVoiceRef = useRef(ttsNeuralVoice);
+    const ttsNeuralVoiceRef = voicePrefs.voiceRef;
+    const ttsNeuralDownRef = useRef(false); // la voz neuronal falló en esta lectura: se sigue con la del sistema
     const ttsAudioRef = useRef(null);
     const ttsAudioCacheRef = useRef(new Map());
     const stopTtsRef = useRef(() => {});
@@ -222,6 +250,14 @@ const PdfReader = ({
     const advanceTtsPageRef = useRef(() => {});
 
     const highlightLabels = useHighlightLabels();
+
+    // B2 — en la última página (o la última pareja, a doble página) App enseña la tarjeta de «terminado»
+    useEffect(() => {
+        if (totalPages < 2 || isLoading) return;
+        if (currentPage >= totalPages - (dualPage ? 1 : 0)) {
+            window.dispatchEvent(new CustomEvent(BOOK_END_EVENT, { detail: { bookId: bookData.id } }));
+        }
+    }, [currentPage, totalPages, dualPage, isLoading, bookData.id]);
 
     // Search
     const [showSearch, setShowSearch] = useState(false);
@@ -319,12 +355,9 @@ const PdfReader = ({
     }, [ttsVoiceURI]);
     useEffect(() => {
         ttsEngineRef.current = ttsEngine;
+        ttsNeuralDownRef.current = false;
         try { localStorage.setItem('sr_tts_engine', ttsEngine); } catch (_) {}
     }, [ttsEngine]);
-    useEffect(() => {
-        ttsNeuralVoiceRef.current = ttsNeuralVoice;
-        try { localStorage.setItem('sr_tts_neural_voice', ttsNeuralVoice); } catch (_) {}
-    }, [ttsNeuralVoice]);
     useEffect(() => {
         if (!window.speechSynthesis) return;
         const load = () => setTtsVoices(window.speechSynthesis.getVoices() || []);
@@ -674,7 +707,7 @@ const PdfReader = ({
             if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) { e.preventDefault(); setScale(s => Math.min(4, parseFloat((s + 0.2).toFixed(1)))); return; }
             if ((e.ctrlKey || e.metaKey) && e.key === '-') { e.preventDefault(); setScale(s => Math.max(0.7, parseFloat((s - 0.2).toFixed(1)))); return; }
             if ((e.ctrlKey || e.metaKey) && e.key === '0') { e.preventDefault(); setScale(1.2); return; }
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); setShowSearch(p => !p); return; }
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); setShowSearch(p => !p); setShowTtsPanel(false); return; }
             const activeElement = document.activeElement;
             if (
                 activeElement?.tagName === 'INPUT' ||
@@ -792,7 +825,10 @@ const PdfReader = ({
             const tc = await page.getTextContent();
             page.cleanup?.();
             const blocks = buildPdfTtsBlocks(tc.items, baseVp.width, baseVp.height);
-            return buildPdfTtsQueue(blocks, TTS_CHUNK_MAX_LEN).map(chunk => ({ ...chunk, pageNum }));
+            let queue = buildPdfTtsQueue(blocks, TTS_CHUNK_MAX_LEN);
+            // E4 — con «Otra voz para los diálogos», cada trozo sabe si es narrador o diálogo
+            if (ttsEngineRef.current === 'neural' && ttsDialogueOnRef.current) queue = splitPdfQueueByDialogue(queue, splitDialogue);
+            return queue.map(chunk => ({ ...chunk, pageNum }));
         } catch (_) {
             return [];
         }
@@ -807,6 +843,7 @@ const PdfReader = ({
         ttsQueueRef.current = [];
         ttsIndexRef.current = 0;
         setTtsHighlightRect(null);
+        setTtsWordRect(null);
         try { window.speechSynthesis?.cancel(); } catch (_) {}
         try { ttsAudioRef.current?.pause(); } catch (_) {}
         ttsAudioRef.current = null;
@@ -830,11 +867,12 @@ const PdfReader = ({
         const cache = ttsAudioCacheRef.current;
         if (!cache.has(index)) {
             const pct = Math.round((ttsRateRef.current - 1) * 100);
+            const voice = chunk.role === 'dialogue' && ttsDialogueOnRef.current ? ttsDialogueVoiceRef.current : ttsNeuralVoiceRef.current;
             cache.set(index, window.electronAPI.synthesizeNeuralTts({
                 text,
-                voice: ttsNeuralVoiceRef.current,
+                voice,
                 rate: `${pct >= 0 ? '+' : ''}${pct}%`,
-            }).catch(() => null));
+            }).then(res => (res ? (res.audio ? res : { audio: res, words: [] }) : null)).catch(() => null));
         }
         return cache.get(index);
     }, []);
@@ -849,11 +887,12 @@ const PdfReader = ({
         buildQueueForPage(next).then(queue => {
             if (!ttsActiveRef.current) return;
             if (!queue.length) { advanceTtsPage(depth + 1); return; }
+            ensureTtsLang(queue.map(c => c.text).join(' '));
             ttsQueueRef.current = queue;
             ttsAudioCacheRef.current.clear();
             speakTtsElRef.current?.(0);
         });
-    }, [goTo, buildQueueForPage, stopTts]);
+    }, [goTo, buildQueueForPage, stopTts, ensureTtsLang]);
     useEffect(() => { advanceTtsPageRef.current = advanceTtsPage; }, [advanceTtsPage]);
 
     const speakTtsEl = useCallback((index) => {
@@ -861,6 +900,7 @@ const PdfReader = ({
         const queue = ttsQueueRef.current;
         if (index >= queue.length) {
             setTtsHighlightRect(null);
+        setTtsWordRect(null);
             advanceTtsPage();
             return;
         }
@@ -869,53 +909,87 @@ const PdfReader = ({
         if (!chunk.text) { speakTtsEl(index + 1); return; }
 
         setTtsHighlightRect({ ...chunk.rect, pageNum: chunk.pageNum });
+        setTtsWordRect(null);
+        // E2 — sitúa una palabra (por su posición en el texto del trozo) sobre su línea
+        const markWordAt = (charIdx, length) => {
+            const r = pdfWordRect(chunk.lines, charIdx, length);
+            if (r) setTtsWordRect({ ...r, pageNum: chunk.pageNum });
+        };
 
         const advance = () => {
             if (!ttsActiveRef.current) return;
             speakTtsEl(index + 1);
         };
 
+        // ── Motor del sistema (offline) ──
+        const speakWithSystem = () => {
+            const utt = new SpeechSynthesisUtterance(chunk.text);
+            utt.rate = ttsRateRef.current;
+            utt.lang = lang === 'es' ? 'es-ES' : 'en-US';
+            const voice = (window.speechSynthesis.getVoices() || []).find(v => v.voiceURI === ttsVoiceRef.current);
+            if (voice) { utt.voice = voice; utt.lang = voice.lang; }
+            utt.onend = advance;
+            utt.onboundary = (e) => {
+                if (e?.name && e.name !== 'word') return;
+                const idx = e.charIndex || 0;
+                const word = chunk.text.slice(idx).match(/^[\p{L}\p{N}'’-]+/u)?.[0];
+                if (word) markWordAt(idx, word.length);
+            };
+            utt.onerror = (e) => {
+                if (e?.error === 'interrupted' || e?.error === 'canceled') return;
+                addDiagnosticEntry('warning', `TTS del sistema: ${e?.error || 'error desconocido'}`, { source: 'tts', engine: 'system' });
+                if (ttsActiveRef.current) stopTts();
+            };
+            ttsUttRef.current = utt;
+            if (window.speechSynthesis.paused) {
+                try { window.speechSynthesis.resume(); } catch (_) {}
+            }
+            window.speechSynthesis.speak(utt);
+        };
+
         // ── Motor neuronal (Edge, requiere internet) ──
-        if (ttsEngineRef.current === 'neural' && window.electronAPI?.synthesizeNeuralTts) {
+        if (ttsEngineRef.current === 'neural' && !ttsNeuralDownRef.current && window.electronAPI?.synthesizeNeuralTts) {
             fetchNeuralAudio(index).then(data => {
                 if (!ttsActiveRef.current || ttsIndexRef.current !== index) return;
                 if (!data) {
-                    addDiagnosticEntry('warning', 'TTS neuronal: sin datos de audio (sin internet o servicio caído)', { source: 'tts', engine: 'neural' });
-                    stopTts();
+                    // Sin internet o servicio caído: sigue con la voz del sistema en vez de pararse callado.
+                    addDiagnosticEntry('warning', 'TTS neuronal: sin datos de audio (sin internet o servicio caído); se sigue con la voz del sistema', { source: 'tts', engine: 'neural' });
+                    ttsNeuralDownRef.current = true;
+                    ttsAudioCacheRef.current.clear();
+                    setPdfNotice('La voz neuronal no responde. Sigo leyendo con la voz del sistema.');
+                    if (window.speechSynthesis) speakWithSystem(); else stopTts();
                     return;
                 }
                 fetchNeuralAudio(index + 1); // prefetch
-                const url = URL.createObjectURL(new Blob([data], { type: 'audio/mpeg' }));
+                const url = URL.createObjectURL(new Blob([data.audio], { type: 'audio/mpeg' }));
                 const audio = new Audio(url);
                 ttsAudioRef.current = audio;
-                audio.onended = () => { URL.revokeObjectURL(url); advance(); };
+                const words = data.words || [];
+                const at = locateWords(chunk.text, words);
+                const stopWords = startWordSync(audio, words, i => { if (at[i] >= 0) markWordAt(at[i], words[i].text.length); }, () => ttsAudioRef.current === audio);
+                audio.onended = () => { stopWords(); URL.revokeObjectURL(url); advance(); };
                 audio.onerror = () => {
                     addDiagnosticEntry('warning', 'TTS neuronal: error al reproducir el audio generado', { source: 'tts', engine: 'neural' });
+                    stopWords();
                     URL.revokeObjectURL(url);
-                    if (ttsActiveRef.current) stopTts();
+                    if (!ttsActiveRef.current) return;
+                    ttsNeuralDownRef.current = true;
+                    setPdfNotice('Error al reproducir la voz neuronal. Sigo con la voz del sistema.');
+                    if (window.speechSynthesis) speakWithSystem(); else stopTts();
                 };
                 audio.play().catch((err) => {
                     addDiagnosticEntry('warning', `TTS neuronal: audio.play() rechazado — ${err?.message || err}`, { source: 'tts', engine: 'neural' });
-                    if (ttsActiveRef.current) stopTts();
+                    stopWords();
+                    URL.revokeObjectURL(url);
+                    if (!ttsActiveRef.current) return;
+                    ttsNeuralDownRef.current = true;
+                    if (window.speechSynthesis) speakWithSystem(); else stopTts();
                 });
             });
             return;
         }
 
-        // ── Motor del sistema (offline) ──
-        const utt = new SpeechSynthesisUtterance(chunk.text);
-        utt.rate = ttsRateRef.current;
-        utt.lang = lang === 'es' ? 'es-ES' : 'en-US';
-        const voice = (window.speechSynthesis.getVoices() || []).find(v => v.voiceURI === ttsVoiceRef.current);
-        if (voice) { utt.voice = voice; utt.lang = voice.lang; }
-        utt.onend = advance;
-        utt.onerror = (e) => {
-            if (e?.error === 'interrupted' || e?.error === 'canceled') return;
-            addDiagnosticEntry('warning', `TTS del sistema: ${e?.error || 'error desconocido'}`, { source: 'tts', engine: 'system' });
-            if (ttsActiveRef.current) stopTts();
-        };
-        ttsUttRef.current = utt;
-        window.speechSynthesis.speak(utt);
+        speakWithSystem();
     }, [lang, advanceTtsPage, stopTts, fetchNeuralAudio]);
     useEffect(() => { speakTtsElRef.current = speakTtsEl; }, [speakTtsEl]);
 
@@ -923,15 +997,19 @@ const PdfReader = ({
         if (!window.speechSynthesis || !pdfRef.current) return;
         try { window.speechSynthesis.cancel(); } catch (_) {}
         buildQueueForPage(currentPageRef.current).then(queue => {
-            if (!queue.length) return;
-            ttsQueueRef.current = queue;
             ttsIndexRef.current = 0;
             ttsAudioCacheRef.current.clear();
+            ttsNeuralDownRef.current = false; // cada lectura nueva vuelve a probar la voz neuronal
             ttsActiveRef.current = true;
             setTtsStatus('playing');
+            // Página sin texto (portada, imagen): antes el botón no hacía nada; ahora
+            // avanza hasta la primera página con texto.
+            if (!queue.length) { ttsQueueRef.current = []; advanceTtsPage(); return; }
+            ensureTtsLang(queue.map(c => c.text).join(' '));
+            ttsQueueRef.current = queue;
             speakTtsEl(0);
         });
-    }, [buildQueueForPage, speakTtsEl]);
+    }, [buildQueueForPage, speakTtsEl, advanceTtsPage, ensureTtsLang]);
 
     // Retoma la escucha desde la última página guardada de este libro.
     const resumeTtsFromSaved = useCallback(() => {
@@ -995,6 +1073,25 @@ const PdfReader = ({
         }, 80);
     }, [speakTtsEl]);
     useEffect(() => { restartTtsFromCurrentRef.current = restartTtsFromCurrent; }, [restartTtsFromCurrent]);
+
+    // E3/E4 — cambió la voz o la opción de diálogos desde el panel
+    const onVoicePrefsChanged = useCallback((kind) => {
+        ttsAudioCacheRef.current.clear(); // el audio ya pedido lleva la voz anterior
+        if (ttsStatus !== 'playing') return;
+        if (kind !== 'dialogue-on') { restartTtsFromCurrent(); return; }
+        // Hay que volver a trocear la página; se sigue desde la línea por la que iba
+        const cur = ttsQueueRef.current[ttsIndexRef.current];
+        if (!cur) return;
+        const y = cur.lines?.[0]?.rect?.yp ?? cur.rect?.yp ?? 0;
+        buildQueueForPage(cur.pageNum).then(queue => {
+            if (!ttsActiveRef.current || !queue.length) return;
+            let from = queue.findIndex(c => (c.lines?.[0]?.rect?.yp ?? c.rect?.yp ?? 0) >= y - 0.001);
+            if (from < 0) from = 0;
+            ttsQueueRef.current = queue;
+            ttsIndexRef.current = from;
+            restartTtsFromCurrent();
+        });
+    }, [ttsStatus, restartTtsFromCurrent, buildQueueForPage]);
 
     // Clic en un párrafo mientras se lee: salta la lectura ahí (solo en modo página única)
     const handlePageClick = useCallback((e) => {
@@ -1080,102 +1177,6 @@ const PdfReader = ({
     }, [bookData.id, toggleBookmark]);
 
     const slugName = () => (bookData.name || 'pdf').replace(/[^a-z0-9]/gi, '_');
-
-    // ── IMAGEN DE CITA (canvas 1080×1080 descargable) — mismo diseño que EpubReader ──
-    useEffect(() => {
-        if (!quoteModal || !quoteCanvasRef.current) return;
-        const canvas = quoteCanvasRef.current;
-        const W = 1080, H = 1080;
-        canvas.width = W;
-        canvas.height = H;
-        const ctx = canvas.getContext('2d');
-
-        const palettes = {
-            dark:  { bg1: '#0f172a', bg2: '#1e293b', text: '#f1f5f9', accent: '#38bdf8', muted: 'rgba(241,245,249,0.55)' },
-            light: { bg1: '#f8fafc', bg2: '#e2e8f0', text: '#0f172a', accent: '#0284c7', muted: 'rgba(15,23,42,0.55)' },
-            sepia: { bg1: '#f5f0e8', bg2: '#e8dcc8', text: '#451a03', accent: '#92400e', muted: 'rgba(69,26,3,0.55)' },
-        };
-        const p = palettes[theme] || palettes.dark;
-
-        const grad = ctx.createLinearGradient(0, 0, W, H);
-        grad.addColorStop(0, p.bg1);
-        grad.addColorStop(1, p.bg2);
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, W, H);
-
-        ctx.strokeStyle = p.accent;
-        ctx.globalAlpha = 0.35;
-        ctx.lineWidth = 3;
-        ctx.strokeRect(48, 48, W - 96, H - 96);
-        ctx.globalAlpha = 1;
-
-        ctx.fillStyle = p.accent;
-        ctx.globalAlpha = 0.5;
-        ctx.font = '900 190px Georgia, serif';
-        ctx.textAlign = 'left';
-        ctx.fillText('"', 90, 250);
-        ctx.globalAlpha = 1;
-
-        const text = quoteModal.text;
-        const fontSize = text.length > 320 ? 36 : text.length > 180 ? 44 : text.length > 90 ? 52 : 62;
-        const lineHeightPx = fontSize * 1.45;
-        ctx.font = `600 ${fontSize}px Georgia, "Times New Roman", serif`;
-        ctx.fillStyle = p.text;
-        ctx.textAlign = 'center';
-        const maxWidth = W - 220;
-        const words = text.split(/\s+/);
-        const linesOut = [];
-        let line = '';
-        words.forEach(word => {
-            const probe = line ? `${line} ${word}` : word;
-            if (ctx.measureText(probe).width > maxWidth && line) {
-                linesOut.push(line);
-                line = word;
-            } else {
-                line = probe;
-            }
-        });
-        if (line) linesOut.push(line);
-        const blockHeight = linesOut.length * lineHeightPx;
-        let y = (H - blockHeight) / 2 + fontSize * 0.8;
-        linesOut.forEach(l => { ctx.fillText(l, W / 2, y); y += lineHeightPx; });
-
-        ctx.strokeStyle = p.accent;
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.moveTo(W / 2 - 60, H - 235);
-        ctx.lineTo(W / 2 + 60, H - 235);
-        ctx.stroke();
-
-        ctx.font = '700 34px Inter, "Helvetica Neue", Arial, sans-serif';
-        ctx.fillStyle = p.text;
-        ctx.fillText(bookData.name || 'PDF', W / 2, H - 175, W - 200);
-        if (bookData.author) {
-            ctx.font = '500 27px Inter, "Helvetica Neue", Arial, sans-serif';
-            ctx.fillStyle = p.muted;
-            ctx.fillText(bookData.author, W / 2, H - 128, W - 200);
-        }
-
-        ctx.font = '600 21px Inter, "Helvetica Neue", Arial, sans-serif';
-        ctx.fillStyle = p.muted;
-        ctx.globalAlpha = 0.7;
-        ctx.fillText('🦈 SharkReader', W / 2, H - 72);
-        ctx.globalAlpha = 1;
-    }, [quoteModal, theme, bookData.name, bookData.author]);
-
-    const downloadQuoteImage = () => {
-        const canvas = quoteCanvasRef.current;
-        if (!canvas) return;
-        canvas.toBlob(blob => {
-            if (!blob) return;
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = `${slugName()}_cita.png`;
-            link.click();
-            URL.revokeObjectURL(url);
-        }, 'image/png');
-    };
 
     const pdfAnnotations = useMemo(() => {
         return (bookData.bookmarks || [])
@@ -1418,7 +1419,7 @@ const PdfReader = ({
                                 )}
                             </div>}
                             {/* Search */}
-                            <button onClick={() => setShowSearch(p => !p)}
+                            <button onClick={() => { setShowSearch(p => !p); setShowTtsPanel(false); }}
                                 className={`p-1.5 rounded-xl transition ${showSearch ? 'bg-white/25' : 'hover:bg-white/15'}`}
                                 title="Buscar en el PDF (Ctrl+F)">
                                 <Icons.Search />
@@ -1436,103 +1437,33 @@ const PdfReader = ({
                             </button>
                             {window.speechSynthesis && (
                                 <div className="relative" onClick={e => e.stopPropagation()}>
-                                    <button onClick={() => setShowTtsPanel(p => !p)}
+                                    <button onClick={() => { setShowTtsPanel(p => !p); setShowSearch(false); }}
                                         className={`p-1.5 rounded-xl transition ${showTtsPanel ? 'bg-white/25' : ttsStatus === 'playing' ? 'text-green-400 hover:bg-white/15' : 'hover:bg-white/15'}`}
                                         title="Leer en voz alta">
                                         <Icons.Speaker />
                                     </button>
                                     {showTtsPanel && (
-                                        <div className="topbar-popup active" style={{ minWidth: '240px' }} onWheel={e => e.stopPropagation()}>
-                                            <p className="text-[10px] font-black uppercase opacity-50 tracking-widest mb-3">Leer en voz alta</p>
-                                            {ttsStatus === 'idle' && savedTtsPage && savedTtsPage !== currentPage && (
-                                                <button onClick={resumeTtsFromSaved}
-                                                    className="w-full mb-2 py-2 rounded-xl font-bold text-sm transition border"
-                                                    style={{ borderColor: 'var(--highlight)', color: 'var(--highlight)' }}>
-                                                    ⏵ Continuar en pág. {savedTtsPage}
-                                                </button>
-                                            )}
-                                            <div className="flex gap-1.5 mb-3">
-                                                {ttsStatus === 'idle' && (
-                                                    <button onClick={startTts}
-                                                        className="flex-1 py-2 rounded-xl font-bold text-sm text-white transition"
-                                                        style={{ backgroundColor: 'var(--highlight)' }}>
-                                                        ▶ Leer esta página
-                                                    </button>
-                                                )}
-                                                {ttsStatus === 'playing' && (
-                                                    <button onClick={pauseTts}
-                                                        className="flex-1 py-2 rounded-xl font-bold text-sm bg-black/10 dark:bg-white/10 transition hover:opacity-80">
-                                                        ⏸ Pausar
-                                                    </button>
-                                                )}
-                                                {ttsStatus === 'paused' && (
-                                                    <button onClick={resumeTts}
-                                                        className="flex-1 py-2 rounded-xl font-bold text-sm text-white transition"
-                                                        style={{ backgroundColor: 'var(--highlight)' }}>
-                                                        ▶ Continuar
-                                                    </button>
-                                                )}
-                                                {ttsStatus !== 'idle' && (
-                                                    <button onClick={stopTts} aria-label="Detener lectura en voz alta"
-                                                        className="px-3 py-2 rounded-xl font-bold text-sm bg-red-500/15 text-red-500 transition hover:bg-red-500/25">
-                                                        ■
-                                                    </button>
-                                                )}
-                                            </div>
-                                            <p className="text-[9px] font-black uppercase opacity-40 tracking-widest mb-1">Velocidad</p>
-                                            <div className="flex items-center gap-2 mb-3">
-                                                <span className="text-xs opacity-50">🐢</span>
-                                                <input type="range" min="0.5" max="2" step="0.1" value={ttsRate}
-                                                    onChange={e => setTtsRate(parseFloat(e.target.value))}
-                                                    onMouseUp={() => { if (ttsStatus === 'playing') restartTtsFromCurrent(); }}
-                                                    className="flex-1 accent-[var(--highlight)]" />
-                                                <span className="text-xs opacity-50">🐇</span>
-                                                <span className="text-xs font-black opacity-70 min-w-[32px] text-right">{ttsRate.toFixed(1)}×</span>
-                                            </div>
-                                            <p className="text-[9px] font-black uppercase opacity-40 tracking-widest mb-1">Motor de voz</p>
-                                            <div className="flex gap-1 mb-3">
-                                                <button onClick={() => { setTtsEngine('neural'); if (ttsStatus === 'playing') restartTtsFromCurrent(); }}
-                                                    className={`flex-1 py-1.5 rounded-lg text-[11px] font-black transition ${ttsEngine === 'neural' ? 'bg-[var(--highlight)] text-white' : 'bg-black/5 dark:bg-white/5 opacity-60 hover:opacity-100'}`}>
-                                                    ✨ Neural
-                                                </button>
-                                                <button onClick={() => { setTtsEngine('system'); if (ttsStatus === 'playing') restartTtsFromCurrent(); }}
-                                                    className={`flex-1 py-1.5 rounded-lg text-[11px] font-black transition ${ttsEngine === 'system' ? 'bg-[var(--highlight)] text-white' : 'bg-black/5 dark:bg-white/5 opacity-60 hover:opacity-100'}`}>
-                                                    💻 Sistema
-                                                </button>
-                                            </div>
-                                            <p className="text-[9px] font-black uppercase opacity-40 tracking-widest mb-1">Voz</p>
-                                            {ttsEngine === 'neural' ? (
-                                                <select
-                                                    value={ttsNeuralVoice}
-                                                    onChange={e => { setTtsNeuralVoice(e.target.value); if (ttsStatus === 'playing') restartTtsFromCurrent(); }}
-                                                    className="w-full rounded-xl bg-black/5 dark:bg-white/5 px-2 py-2 text-xs font-medium outline-none border border-transparent focus:border-[var(--highlight)] transition"
-                                                    style={{ color: 'var(--text-color)', backgroundColor: 'var(--surface-bg)' }}>
-                                                    {NEURAL_VOICES.map(v => (
-                                                        <option key={v.id} value={v.id}>{v.label}</option>
-                                                    ))}
-                                                </select>
-                                            ) : (
-                                                <select
-                                                    value={ttsVoiceURI}
-                                                    onChange={e => { setTtsVoiceURI(e.target.value); if (ttsStatus === 'playing') restartTtsFromCurrent(); }}
-                                                    className="w-full rounded-xl bg-black/5 dark:bg-white/5 px-2 py-2 text-xs font-medium outline-none border border-transparent focus:border-[var(--highlight)] transition"
-                                                    style={{ color: 'var(--text-color)', backgroundColor: 'var(--surface-bg)' }}>
-                                                    <option value="">Voz del sistema (auto)</option>
-                                                    {ttsVoices.filter(v => v.lang?.toLowerCase().startsWith(lang === 'es' ? 'es' : 'en')).map(v => (
-                                                        <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>
-                                                    ))}
-                                                </select>
-                                            )}
-                                            {ttsEngine === 'system' && ttsVoices.length === 0 && (
-                                                <p className="mt-2 rounded-lg bg-amber-500/10 px-2 py-1.5 text-[10px] font-bold text-amber-500">
-                                                    ⚠ No se encontraron voces instaladas en el sistema. Prueba el motor Neural, o instala voces desde la configuración de idioma de Windows.
-                                                </p>
-                                            )}
-                                            <p className="text-[9px] opacity-40 mt-2 leading-relaxed">
-                                                Lee la página actual y pasa sola a la siguiente. Toca cualquier párrafo mientras lee para saltar ahí.
-                                                {ttsEngine === 'system' && ttsVoices.length > 0 ? ` ${ttsVoices.length} voces disponibles.` : ''}
-                                            </p>
-                                        </div>
+                                        <PdfTtsPanel
+                                            ttsStatus={ttsStatus}
+                                            savedTtsPage={savedTtsPage}
+                                            currentPage={currentPage}
+                                            ttsRate={ttsRate}
+                                            setTtsRate={setTtsRate}
+                                            ttsEngine={ttsEngine}
+                                            setTtsEngine={setTtsEngine}
+                                            ttsVoiceURI={ttsVoiceURI}
+                                            setTtsVoiceURI={setTtsVoiceURI}
+                                            ttsVoices={ttsVoices}
+                                            lang={lang}
+                                            voicePrefs={voicePrefs}
+                                            onStart={startTts}
+                                            onResumeFromSaved={resumeTtsFromSaved}
+                                            onPause={pauseTts}
+                                            onResume={resumeTts}
+                                            onStop={stopTts}
+                                            onRestartFromCurrent={restartTtsFromCurrent}
+                                            onVoicePrefsChanged={onVoicePrefsChanged}
+                                        />
                                     )}
                                 </div>
                             )}
@@ -1585,6 +1516,7 @@ const PdfReader = ({
                             <canvas ref={canvasRef} className="shadow-2xl" style={{ maxWidth: '100%', display: 'block', borderRadius: '2px', filter: canvasFilter }} />
                             <HighlightLayer pageNum={currentPage} bookmarks={bookData.bookmarks} />
                             <TtsHighlightLayer rect={ttsHighlightRect?.pageNum === currentPage ? ttsHighlightRect : null} />
+                            <TtsWordLayer rect={ttsWordRect?.pageNum === currentPage ? ttsWordRect : null} />
                             <div ref={textLayerRef} className="pdf-text-layer"
                                 style={{ position: 'absolute', top: 0, left: 0, pointerEvents: 'auto', overflow: 'hidden', opacity: 1, lineHeight: 1 }}
                                 onMouseUp={(e) => handleTextMouseUp(e, currentPage, pageWrap1Ref.current)} />
@@ -1594,6 +1526,7 @@ const PdfReader = ({
                                 <canvas ref={canvasRef2} className="shadow-2xl" style={{ maxWidth: '100%', display: 'block', borderRadius: '2px', filter: canvasFilter }} />
                                 <HighlightLayer pageNum={currentPage + 1} bookmarks={bookData.bookmarks} />
                                 <TtsHighlightLayer rect={ttsHighlightRect?.pageNum === currentPage + 1 ? ttsHighlightRect : null} />
+                                <TtsWordLayer rect={ttsWordRect?.pageNum === currentPage + 1 ? ttsWordRect : null} />
                                 <div ref={textLayerRef2} className="pdf-text-layer"
                                     style={{ position: 'absolute', top: 0, left: 0, pointerEvents: 'auto', overflow: 'hidden', opacity: 1, lineHeight: 1 }}
                                     onMouseUp={(e) => handleTextMouseUp(e, currentPage + 1, pageWrap2Ref.current)} />
@@ -1605,6 +1538,7 @@ const PdfReader = ({
                         <canvas ref={canvasRef} className="shadow-2xl" style={{ maxWidth: '100%', display: 'block', borderRadius: '2px', filter: canvasFilter }} />
                         <HighlightLayer pageNum={currentPage} bookmarks={bookData.bookmarks} />
                         <TtsHighlightLayer rect={ttsHighlightRect?.pageNum === currentPage ? ttsHighlightRect : null} />
+                            <TtsWordLayer rect={ttsWordRect?.pageNum === currentPage ? ttsWordRect : null} />
                         <div ref={textLayerRef} className="pdf-text-layer"
                             style={{ position: 'absolute', top: 0, left: 0, pointerEvents: 'auto', overflow: 'hidden', opacity: 1, lineHeight: 1 }}
                             onMouseUp={(e) => handleTextMouseUp(e, currentPage, pageWrapRef.current)} />
@@ -1651,99 +1585,31 @@ const PdfReader = ({
             )}
 
             {showOutline && outline.length > 0 && (
-                <div className="absolute left-0 bottom-7 w-72 z-50 flex flex-col shadow-2xl border-r fade-in"
-                    style={{ top: tabs ? '88px' : '64px', backgroundColor: 'var(--surface-bg)', borderColor: 'var(--border-color)' }}
-                    onClick={e => e.stopPropagation()}>
-                    <div className="flex items-center justify-between px-4 py-3 border-b flex-shrink-0" style={{ borderColor: 'var(--border-color)' }}>
-                        <span className="font-black text-sm" style={{ color: 'var(--text-color)' }}>Índice</span>
-                        <button onClick={() => setShowOutline(false)} aria-label="Cerrar índice" className="p-1 opacity-50 hover:opacity-100 transition"><Icons.Close /></button>
-                    </div>
-                    <div className="px-3 pt-2.5 pb-1 flex-shrink-0">
-                        <div className="flex items-center gap-1.5 bg-black/5 dark:bg-white/5 rounded-lg px-2 py-1.5">
-                            <Icons.Search className="w-3 h-3 opacity-40 flex-shrink-0" />
-                            <input type="text" value={outlineSearch} onChange={e => setOutlineSearch(e.target.value)}
-                                placeholder="Buscar en indice..." className="bg-transparent outline-none text-xs flex-1 min-w-0" style={{ color: 'var(--text-color)' }} />
-                            {outlineSearch && <button onClick={() => setOutlineSearch('')} aria-label="Limpiar búsqueda en índice" className="opacity-40 hover:opacity-100 text-xs leading-none">×</button>}
-                        </div>
-                    </div>
-                    <div className="flex-1 overflow-y-auto p-2" style={{ maxHeight: '460px', overscrollBehavior: 'contain' }}>
-                        {outline
-                            .filter(it => !outlineSearch.trim() || it.title?.toLowerCase().includes(outlineSearch.trim().toLowerCase()) || String(it.page || '').includes(outlineSearch.trim()))
-                            .map((it, i) => (
-                            <button key={`${it.title}-${i}`} onClick={() => { if (it.page) { pushHistory(); goTo(it.page); setShowOutline(false); setOutlineSearch(''); } }}
-                                disabled={!it.page}
-                                className={`w-full text-left rounded-lg px-2 py-1.5 text-xs hover:bg-black/5 dark:hover:bg-white/5 transition disabled:opacity-40 flex items-center gap-2 ${it.page === currentPage ? 'bg-[var(--highlight)]/15 font-black' : ''}`}
-                                style={{ paddingLeft: `${8 + it.depth * 14}px`, color: 'var(--text-color)' }}>
-                                <span className="flex-1 truncate opacity-80">{it.title}</span>
-                                {it.page && <span className="text-[10px] font-black opacity-40 flex-shrink-0">{it.page}</span>}
-                            </button>
-                        ))}
-                    </div>
-                </div>
+                <PdfOutlinePanel
+                    hasTabs={Boolean(tabs)}
+                    outline={outline}
+                    outlineSearch={outlineSearch}
+                    setOutlineSearch={setOutlineSearch}
+                    currentPage={currentPage}
+                    onSelectPage={(page) => { pushHistory(); goTo(page); setShowOutline(false); setOutlineSearch(''); }}
+                    onClose={() => setShowOutline(false)}
+                />
             )}
 
             {showSearch && (
-                <div className="absolute right-0 bottom-7 w-80 z-50 flex flex-col shadow-2xl border-l fade-in"
-                    style={{ top: tabs ? '88px' : '64px', backgroundColor: 'var(--surface-bg)', borderColor: 'var(--border-color)' }}
-                    onClick={e => e.stopPropagation()}>
-                    <div className="flex items-center gap-2 p-3 border-b" style={{ borderColor: 'var(--border-color)' }}>
-                        <div className="flex-1 flex items-center gap-2 bg-black/5 dark:bg-white/5 rounded-xl px-3 py-2">
-                            <Icons.Search />
-                            <input ref={searchInputRef} type="text" placeholder="Buscar en el PDF..." value={searchQuery}
-                                onChange={e => setSearchQuery(e.target.value)}
-                                onKeyDown={e => {
-                                    if (e.key !== 'Enter') return;
-                                    if (searchResults.length > 0) moveSearchResult(e.shiftKey ? -1 : 1);
-                                    else runSearch(searchQuery);
-                                }}
-                                className="flex-1 bg-transparent outline-none text-sm font-medium"
-                                style={{ color: 'var(--text-color)' }} />
-                        </div>
-                        <button onClick={() => runSearch(searchQuery)}
-                            className="px-3 py-2 rounded-xl text-white text-xs font-black"
-                            style={{ backgroundColor: 'var(--highlight)' }}>Ir</button>
-                        {searchResults.length > 0 && (
-                            <div className="flex items-center gap-1">
-                                <button onClick={() => moveSearchResult(-1)} aria-label="Resultado anterior" className="px-2 py-2 rounded-xl text-xs font-black bg-black/5 dark:bg-white/5 hover:opacity-80">↑</button>
-                                <button onClick={() => moveSearchResult(1)} aria-label="Resultado siguiente" className="px-2 py-2 rounded-xl text-xs font-black bg-black/5 dark:bg-white/5 hover:opacity-80">↓</button>
-                            </div>
-                        )}
-                        <button onClick={() => { setShowSearch(false); setSearchResults([]); setSearchQuery(''); setSearchActiveIndex(-1); }}
-                            aria-label="Cerrar búsqueda" className="p-2 opacity-50 hover:opacity-100"><Icons.Close /></button>
-                    </div>
-                    <div className="flex-1 overflow-y-auto" style={{ maxHeight: '400px' }}>
-                        {isSearching && (
-                            <div className="flex items-center justify-center p-8 gap-3 opacity-60">
-                                <div className="loader" style={{ width: 20, height: 20, borderWidth: 2 }}></div>
-                                <span className="text-sm font-bold">Buscando...</span>
-                            </div>
-                        )}
-                        {!isSearching && searchResults.length === 0 && searchQuery && (
-                            <p className="p-6 text-sm opacity-50 text-center font-medium">Sin resultados para "{searchQuery}"</p>
-                        )}
-                        {!isSearching && searchResults.length === 0 && !searchQuery && (
-                            <p className="p-6 text-sm opacity-40 text-center">Escribe algo y presiona Enter</p>
-                        )}
-                        {!isSearching && searchResults.length > 0 && (
-                            <div className="p-2">
-                                <p className="text-[10px] font-black uppercase opacity-40 tracking-widest px-3 py-2">
-                                    {searchActiveIndex >= 0 ? `${searchActiveIndex + 1} / ` : ''}{searchResults.length}{searchResults.length >= 80 ? '+' : ''} resultados
-                                </p>
-                                {searchResults.map((r, i) => (
-                                    <button key={i} onClick={() => jumpToSearchIndex(i)}
-                                        className={`w-full text-left px-3 py-3 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 transition mb-1 ${searchActiveIndex === i ? 'ring-1 ring-[var(--highlight)]' : ''}`}>
-                                        <span className="text-[10px] font-black opacity-40 block mb-1">Pág. {r.page}</span>
-                                        <ReaderSearchExcerpt
-                                            text={r.excerpt}
-                                            query={searchQuery}
-                                            className="text-xs leading-relaxed font-medium opacity-80 line-clamp-2"
-                                        />
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                    </div>
-                </div>
+                <PdfSearchPanel
+                    hasTabs={Boolean(tabs)}
+                    searchInputRef={searchInputRef}
+                    searchQuery={searchQuery}
+                    setSearchQuery={setSearchQuery}
+                    searchResults={searchResults}
+                    searchActiveIndex={searchActiveIndex}
+                    isSearching={isSearching}
+                    onRunSearch={runSearch}
+                    onMoveSearchResult={moveSearchResult}
+                    onJumpToSearchIndex={jumpToSearchIndex}
+                    onClose={() => { setShowSearch(false); setSearchResults([]); setSearchQuery(''); setSearchActiveIndex(-1); }}
+                />
             )}
 
             {/* ── HIGHLIGHT COLOR PICKER ── */}
@@ -1776,133 +1642,54 @@ const PdfReader = ({
 
             {/* ── MODAL IMAGEN DE CITA ── */}
             {quoteModal && (
-                <div className="fixed inset-0 z-[600] flex items-center justify-center bg-black/60 backdrop-blur-sm fade-in p-6"
-                    onClick={() => setQuoteModal(null)}>
-                    <div role="dialog" aria-modal="true" aria-label="Imagen de cita" className="bg-[var(--surface-bg)] rounded-3xl p-5 shadow-2xl border border-[var(--border-color)] max-w-[440px] w-full"
-                        onClick={e => e.stopPropagation()}>
-                        <div className="flex items-center justify-between mb-3">
-                            <h3 className="font-black text-base">Imagen de cita</h3>
-                            <button onClick={() => setQuoteModal(null)} aria-label="Cerrar" className="p-1.5 opacity-50 hover:opacity-100 transition">
-                                <Icons.Close />
-                            </button>
-                        </div>
-                        <canvas
-                            ref={quoteCanvasRef}
-                            className="w-full rounded-2xl border"
-                            style={{ borderColor: 'var(--border-color)', aspectRatio: '1 / 1' }}
-                        />
-                        <div className="flex gap-2 mt-4">
-                            <button onClick={() => setQuoteModal(null)}
-                                className="flex-1 py-2.5 rounded-xl font-bold text-sm bg-black/5 dark:bg-white/5 hover:opacity-80 transition">
-                                Cerrar
-                            </button>
-                            <button onClick={downloadQuoteImage}
-                                className="flex-1 py-2.5 rounded-xl font-bold text-sm text-white transition hover:opacity-80"
-                                style={{ backgroundColor: 'var(--highlight)' }}>
-                                ⬇ Descargar PNG
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <EpubQuoteModal
+                    text={quoteModal.text}
+                    bookName={bookData.name || 'PDF'}
+                    author={bookData.author}
+                    theme={theme}
+                    slugName={slugName}
+                    onClose={() => setQuoteModal(null)}
+                />
             )}
 
             {/* ── ANNOTATIONS PANEL ── */}
             {showAnnotationsPanel && (
-                <div className="absolute right-0 bottom-7 w-80 z-50 flex flex-col shadow-2xl border-l fade-in"
-                    style={{ top: tabs ? '88px' : '64px', backgroundColor: 'var(--surface-bg)', borderColor: 'var(--border-color)' }}
-                    onClick={e => e.stopPropagation()}>
-                    <div className="flex items-center justify-between px-4 py-3 border-b flex-shrink-0"
-                        style={{ borderColor: 'var(--border-color)' }}>
-                        <span className="font-black text-sm" style={{ color: 'var(--text-color)' }}>Anotaciones</span>
-                        <div className="flex items-center gap-1">
-                            {(bookData.bookmarks || []).length > 0 && (
-                                <button onClick={exportPdfAnnotations} className="px-2 py-1 rounded-lg text-[10px] font-black hover:bg-black/5 dark:hover:bg-white/5 transition opacity-50 hover:opacity-100" title="Exportar como Markdown">↓ MD</button>
-                            )}
-                            <button onClick={() => setShowAnnotationsPanel(false)} aria-label="Cerrar anotaciones" className="p-1 opacity-50 hover:opacity-100 transition"><Icons.Close /></button>
-                        </div>
-                    </div>
-                    {pdfAnnotationStats.total > 0 && (
-                        <div className="px-3 pt-2.5 pb-1 flex-shrink-0 space-y-2">
-                            <div className="grid grid-cols-4 gap-1">
-                                {[
-                                    ['all', 'Todo', pdfAnnotationStats.total],
-                                    ['highlight', 'Subr.', pdfAnnotationStats.highlight],
-                                    ['note', 'Notas', pdfAnnotationStats.note],
-                                    ['bookmark', 'Marks', pdfAnnotationStats.bookmark],
-                                ].map(([id, label, count]) => (
-                                    <button key={id} onClick={() => setAnnotationKindFilter(id)}
-                                        className={`rounded-lg px-2 py-1 text-[10px] font-black transition ${annotationKindFilter === id ? 'bg-[var(--highlight)] text-white' : 'bg-black/5 dark:bg-white/5 opacity-70 hover:opacity-100'}`}>
-                                        {label} {count || 0}
-                                    </button>
-                                ))}
-                            </div>
-                            {pdfAnnotationStats.highlight > 0 && (
-                                <div className="flex items-center gap-1">
-                                    <button onClick={() => setAnnotationColorFilter('all')}
-                                        className={`rounded-lg px-2 py-1 text-[10px] font-black transition ${annotationColorFilter === 'all' ? 'bg-[var(--highlight)] text-white' : 'bg-black/5 dark:bg-white/5 opacity-70 hover:opacity-100'}`}>
-                                        Colores
-                                    </button>
-                                    {Object.entries(HIGHLIGHT_COLORS).map(([id, bg]) => (
-                                        <button key={id} onClick={() => setAnnotationColorFilter(id)}
-                                            title={`${highlightLabels[id]} (${pdfAnnotationStats.colors[id] || 0})`}
-                                            className={`h-6 min-w-6 rounded-lg border px-1 text-[9px] font-black transition ${annotationColorFilter === id ? 'scale-105 border-white' : 'border-transparent opacity-80 hover:opacity-100'}`}
-                                            style={{ background: bg }}>
-                                            {pdfAnnotationStats.colors[id] || 0}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                            <div className="flex items-center gap-1.5 bg-black/5 dark:bg-white/5 rounded-lg px-2 py-1.5">
-                                <Icons.Search className="w-3 h-3 opacity-40 flex-shrink-0" />
-                                <input type="text" value={annotationSearch} onChange={e => setAnnotationSearch(e.target.value)}
-                                    placeholder="Buscar en anotaciones..." className="bg-transparent outline-none text-xs flex-1 min-w-0" style={{ color: 'var(--text-color)' }} />
-                                {annotationSearch && <button onClick={() => setAnnotationSearch('')} aria-label="Limpiar búsqueda de anotaciones" className="opacity-40 hover:opacity-100 text-xs leading-none">×</button>}
-                            </div>
-                        </div>
-                    )}
-                    <div className="flex-1 overflow-y-auto p-2" style={{ maxHeight: '420px', overscrollBehavior: 'contain' }}>
-                        {(() => {
-                            const items = filteredPdfAnnotations;
-                            if (!items.length) return (
-                                <p className="p-6 text-sm opacity-40 text-center font-medium">{annotationSearch.trim() ? `Sin resultados para "${annotationSearch}".` : 'Sin anotaciones todavia.'}</p>
-                            );
-                            return items.map((b, i) => (
-                                <div key={i} className="rounded-xl px-3 py-2.5 mb-1 group hover:bg-black/5 dark:hover:bg-white/5 transition cursor-pointer"
-                                    onClick={() => { pushHistory(); goTo(b._page); }}>
-                                    <div className="flex items-start gap-2">
-                                        {b._kind === 'highlight' && (
-                                            <span className="mt-0.5 w-3 h-3 rounded-sm flex-shrink-0"
-                                                style={{ background: HIGHLIGHT_COLORS[b._data.color] || HIGHLIGHT_COLORS.yellow }} />
-                                        )}
-                                        {b._kind === 'note' && <span className="text-sm flex-shrink-0">N</span>}
-                                        {b._kind === 'bookmark' && <span className="text-sm flex-shrink-0">B</span>}
-                                        <div className="flex-1 min-w-0">
-                                            <span className="text-[10px] font-black opacity-40 block mb-0.5">Pág. {b._page}</span>
-                                            <p className="text-xs font-medium opacity-80 line-clamp-2">
-                                                {b._kind === 'highlight' ? b._data.text : (b.note || `Página ${b._page}`)}
-                                            </p>
-                                        </div>
-                                        {b._kind === 'highlight' && (
-                                            <button onClick={(e) => { e.stopPropagation(); deleteHighlight(b._data.id); }}
-                                                aria-label="Eliminar resaltado"
-                                                className="opacity-0 group-hover:opacity-40 hover:!opacity-100 p-1 transition flex-shrink-0">
-                                                <Icons.Close />
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-                            ));
-                        })()}
-                    </div>
-                </div>
+                <PdfAnnotationsPanel
+                    hasTabs={Boolean(tabs)}
+                    hasBookmarks={(bookData.bookmarks || []).length > 0}
+                    pdfAnnotationStats={pdfAnnotationStats}
+                    filteredPdfAnnotations={filteredPdfAnnotations}
+                    annotationKindFilter={annotationKindFilter}
+                    setAnnotationKindFilter={setAnnotationKindFilter}
+                    annotationColorFilter={annotationColorFilter}
+                    setAnnotationColorFilter={setAnnotationColorFilter}
+                    annotationSearch={annotationSearch}
+                    setAnnotationSearch={setAnnotationSearch}
+                    highlightColors={HIGHLIGHT_COLORS}
+                    highlightLabels={highlightLabels}
+                    onExportAnnotations={exportPdfAnnotations}
+                    onJumpToPage={(page) => { pushHistory(); goTo(page); }}
+                    onDeleteHighlight={deleteHighlight}
+                    onClose={() => setShowAnnotationsPanel(false)}
+                />
             )}
 
             {/* ── BARRA DE PROGRESO ── */}
             <div className="flex-shrink-0 relative"
-                style={{ height: '28px', backgroundColor: 'var(--surface-bg)', borderTop: '1px solid var(--border-color)' }}>
+                style={{ height: '28px', backgroundColor: 'var(--surface-bg)', borderTop: '1px solid var(--border-color)', zIndex: 25 }}>
                 <div className="h-1.5 absolute top-0 left-0 right-0" style={{ backgroundColor: 'var(--border-color)' }}>
                     <div className="h-full transition-all duration-700 ease-out"
                         style={{ width: `${pct}%`, background: 'linear-gradient(90deg, var(--progress-bg), var(--highlight))' }} />
+                    {/* R4 — dónde caen los resultados de la búsqueda */}
+                    {showSearch && totalPages > 0 && searchResults.map((result, i) => (
+                        <button key={i} type="button" onClick={() => jumpToSearchIndex(i)}
+                            title={`Página ${result.page} · resultado ${i + 1}`}
+                            aria-label={`Ir al resultado ${i + 1}, página ${result.page}`}
+                            className="absolute -top-1 h-3.5 w-1.5 -translate-x-1/2 flex justify-center"
+                            style={{ left: `${((result.page - 0.5) / totalPages) * 100}%`, zIndex: searchActiveIndex === i ? 2 : 1 }}>
+                            <span className="block h-full rounded-sm" style={{ width: searchActiveIndex === i ? 3 : 2, backgroundColor: searchActiveIndex === i ? 'var(--highlight)' : '#facc15' }} />
+                        </button>
+                    ))}
                 </div>
                 <div className="absolute inset-0 flex items-end justify-between px-4 pb-1">
                     <div className="flex items-center gap-2 min-w-0 max-w-[55%]">
