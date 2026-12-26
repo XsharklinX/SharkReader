@@ -71,6 +71,7 @@ import NotebookView from './NotebookView';
 import { IMPORT_ACCEPT } from './formats/importConvert';
 import MiniPlayer from './MiniPlayer';
 import UpdateBanner from './UpdateBanner';
+import ElectronMigrationBanner from './ElectronMigrationBanner';
 import { useTtsBridge } from './ttsBridge';
 import { TIPS } from './tips';
 import { localDateKey } from './localDate';
@@ -2257,6 +2258,12 @@ const readerLoader = (label = 'Preparando lector...') => (
                 )}
 
                 {view !== 'reader' && <UpdateBanner />}
+                {view !== 'reader' && (
+                    <ElectronMigrationBanner
+                        booksCount={books.length}
+                        onOpenImport={() => importInputRef.current?.click()}
+                    />
+                )}
 
                 {showAnnotationsModal && (
                     <NotebookView
