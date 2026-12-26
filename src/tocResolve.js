@@ -112,6 +112,8 @@ export const alignToSectionStart = (rendition, spineItem) => {
         if (Math.abs((container.scrollLeft || 0) - targetLeft) > 2) {
             if (typeof manager.scrollTo === 'function') manager.scrollTo(targetLeft, 0, true);
             else container.scrollLeft = targetLeft;
+            manager.scrollLeft = container.scrollLeft;
+            manager.ignore = false;
             try { rendition.reportLocation?.(); } catch (_) {}
             return true;
         }
@@ -120,10 +122,13 @@ export const alignToSectionStart = (rendition, spineItem) => {
         if (Math.abs((container.scrollTop || 0) - targetTop) > 2) {
             if (typeof manager.scrollTo === 'function') manager.scrollTo(0, targetTop, true);
             else container.scrollTop = targetTop;
+            manager.scrollTop = container.scrollTop;
+            manager.ignore = false;
             try { rendition.reportLocation?.(); } catch (_) {}
             return true;
         }
     }
+    manager.ignore = false;
     return false;
 };
 
@@ -137,6 +142,33 @@ export const displayResolvedTarget = async (rendition, book, target, options = {
     const candidates = [primary, fallback, target]
         .filter((value, idx, arr) => Boolean(value) && arr.indexOf(value) === idx);
 
+    // En ContinuousViewManager de epub.js, si el capítulo destino ya estaba
+    // pre-cargado en `views` (p. ej. cap. 6 montado debajo del cap. 5), display()
+    // usa un atajo con `scrollTo(..., true)` que deja `manager.ignore = true`,
+    // mantiene el capítulo anterior en el DOM y al girar la rueda o ejecutar
+    // trim()/prepend() devuelve la vista al capítulo anterior. Limpiar las vistas
+    // cuando saltamos a otra sección fuerza un montaje limpio en el destino.
+    const manager = rendition.manager;
+    const currentLoc = rendition.currentLocation?.();
+    const currentIndex = currentLoc?.start?.index;
+    const currentHref = currentLoc?.start?.href;
+    const changingSection = Boolean(spineItem) && (
+        (spineItem.index !== undefined && currentIndex !== undefined && spineItem.index !== currentIndex)
+        || (Boolean(currentHref) && Boolean(spineItem.href) && !hrefMatches(currentHref, spineItem.href))
+    );
+    if (changingSection && typeof manager?.clear === 'function') {
+        try {
+            manager.clear();
+            if (manager.container) {
+                manager.container.scrollTop = 0;
+                manager.container.scrollLeft = 0;
+                manager.scrollTop = 0;
+                manager.scrollLeft = 0;
+            }
+            manager.ignore = false;
+        } catch (_) {}
+    }
+
     let navigated = false;
     for (const candidate of candidates) {
         try {
@@ -148,6 +180,14 @@ export const displayResolvedTarget = async (rendition, book, target, options = {
         } catch {
             // Siguiente candidato (p. ej. sin #ancla)
         }
+    }
+
+    if (manager) {
+        if (manager.container) {
+            manager.scrollTop = manager.container.scrollTop;
+            manager.scrollLeft = manager.container.scrollLeft;
+        }
+        manager.ignore = false;
     }
 
     if (navigated && spineItem && !hasAnchor) {
@@ -166,9 +206,19 @@ export const displayResolvedTarget = async (rendition, book, target, options = {
         };
         await realign();
         // Tras terminar el prepend del capítulo anterior y la inyección de estilos,
-        // volvemos a verificar que seguimos exactamente en la página 1 del capítulo.
+        // volvemos a verificar que seguimos exactamente en el inicio del capítulo,
+        // pero cancelamos si el usuario ya empezó a desplazarse.
         if (options.settleMs !== 0) {
-            setTimeout(() => { realign().catch(() => {}); }, options.settleMs ?? 180);
+            const container = manager?.container;
+            let userInteracted = false;
+            const onInteract = () => { userInteracted = true; };
+            container?.addEventListener?.('wheel', onInteract, { once: true, passive: true });
+            container?.addEventListener?.('pointerdown', onInteract, { once: true, passive: true });
+            setTimeout(() => {
+                container?.removeEventListener?.('wheel', onInteract);
+                container?.removeEventListener?.('pointerdown', onInteract);
+                if (!userInteracted) realign().catch(() => {});
+            }, options.settleMs ?? 180);
         }
     }
 

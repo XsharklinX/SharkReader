@@ -886,8 +886,8 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                     // Restaurar scroll exacto en modo continuo
                     if (savedScrollPct !== null && readFlow === 'scrolled-doc') {
                         scheduleReaderTimeout(() => {
-                            if (viewerRef.current) {
-                                const el = viewerRef.current;
+                            const el = renditionRef.current?.manager?.container || viewerRef.current;
+                            if (el && el.scrollHeight > el.clientHeight) {
                                 el.scrollTop = savedScrollPct * (el.scrollHeight - el.clientHeight);
                             }
                         }, 400);
@@ -1013,12 +1013,14 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                                 setCurrentPercent(percent);
                             }
                             let finalCfi = saveCfi;
-                            if (!isPaginated && viewerRef.current) {
-                                const el = viewerRef.current;
-                                const scrollPct = el.scrollHeight > el.clientHeight
-                                    ? el.scrollTop / (el.scrollHeight - el.clientHeight)
-                                    : 0;
-                                finalCfi = `${saveCfi}|scrollpct:${scrollPct.toFixed(4)}`;
+                            if (!isPaginated) {
+                                const el = renditionRef.current?.manager?.container || viewerRef.current;
+                                if (el) {
+                                    const scrollPct = el.scrollHeight > el.clientHeight
+                                        ? el.scrollTop / (el.scrollHeight - el.clientHeight)
+                                        : 0;
+                                    finalCfi = `${saveCfi}|scrollpct:${scrollPct.toFixed(4)}`;
+                                }
                             }
                             updateLocationAndProgress(bookData.id, finalCfi, percent);
                             onStatsUpdate(1);
@@ -1267,11 +1269,12 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
             autoScrollLastTsRef.current = 0;
             if (!autoScroll || readFlow !== 'scrolled-doc') return;
             const tick = (ts) => {
-                if (!viewerRef.current) { autoScrollRafRef.current = requestAnimationFrame(tick); return; }
+                const scroller = renditionRef.current?.manager?.container || viewerRef.current;
+                if (!scroller) { autoScrollRafRef.current = requestAnimationFrame(tick); return; }
                 if (autoScrollLastTsRef.current) {
                     // Keep same px/s rate as the old setInterval(50ms): speed px per 50ms = speed*20 px/s
                     const dt = Math.min(ts - autoScrollLastTsRef.current, 100);
-                    viewerRef.current.scrollTop += autoScrollSpeed * dt / 50;
+                    scroller.scrollTop += autoScrollSpeed * dt / 50;
                 }
                 autoScrollLastTsRef.current = ts;
                 autoScrollRafRef.current = requestAnimationFrame(tick);
@@ -2308,10 +2311,7 @@ const EpubReader = ({ bookData, targetCfi, theme, t, lang, readFlow, readLayout,
                         setTocSearch={setTocSearch}
                         currentChapterTitle={currentChapterTitle}
                         onDisplayHref={(href) => {
-                            if (renditionRef.current) {
-                                pushHistory();
-                                renditionRef.current.display(href);
-                            }
+                            jumpToToc(href);
                         }}
                     />
                 )}

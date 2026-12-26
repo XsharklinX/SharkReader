@@ -84,4 +84,30 @@ describe('tocResolve (PC)', () => {
         expect(display).toHaveBeenNthCalledWith(1, 'OEBPS/Text/cap1.xhtml#broken');
         expect(display).toHaveBeenNthCalledWith(2, 'OEBPS/Text/cap1.xhtml');
     });
+
+    it('displayResolvedTarget limpia ContinuousViewManager y resetea ignore al saltar de sección', async () => {
+        const clear = vi.fn();
+        const container = { scrollTop: 1800, scrollLeft: 0 };
+        const manager = {
+            clear,
+            container,
+            scrollTop: 1800,
+            scrollLeft: 0,
+            ignore: true,
+            settings: { flow: 'scrolled-doc', axis: 'vertical' },
+            views: { _views: [{ section: { index: 1, href: 'OEBPS/Text/Capítulo 2.xhtml' }, element: { offsetTop: 0 } }] },
+        };
+        const display = vi.fn(async () => ({ displayed: true }));
+        const rendition = {
+            manager,
+            display,
+            currentLocation: () => ({ start: { index: 0, href: 'OEBPS/Text/cap1.xhtml', cfi: 'epubcfi(/6/2!)' } }),
+            reportLocation: vi.fn(),
+        };
+        const ok = await displayResolvedTarget(rendition, fakeBook, 'Capítulo 2.xhtml', { preferStart: true, settleMs: 0 });
+        expect(ok).toBe(true);
+        expect(clear).toHaveBeenCalledTimes(1);
+        expect(manager.ignore).toBe(false);
+        expect(container.scrollTop).toBe(0);
+    });
 });
