@@ -134,7 +134,11 @@ test.describe('SharkReader Desktop QA', () => {
 
         try {
             await expect(page.locator('#root')).toBeVisible({ timeout: 15000 });
-            await completeOnboardingIfShown(page);
+            const tutorialDialog = page.getByRole('dialog', { name: /Tutorial de bienvenida/i });
+            if (await tutorialDialog.isVisible({ timeout: 6000 }).catch(() => false)) {
+                await tutorialDialog.getByRole('button', { name: /Ver más tarde/i }).click();
+                await expect(tutorialDialog).toBeHidden({ timeout: 5000 });
+            }
 
             // El libro debe importarse y abrirse mostrando su título en la pestaña/barra
             await expect(page.getByText(/Libro de Prueba QA/i).first()).toBeVisible({ timeout: 15000 });
